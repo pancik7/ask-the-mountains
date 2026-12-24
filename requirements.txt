@@ -1,0 +1,4 @@
+duckdb==2.0.1
+osmium==4.4.0
+pillow==13.0.0
+requests==2.34.2

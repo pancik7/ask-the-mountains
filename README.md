@@ -1,1 +1,39 @@
 # ask-the-mountains
+
+## Inštalácia závislostí (Python)
+
+Spúšťaj v koreňovom priečinku repa. Overené s Pythonom 3.13 na Windows.
+
+**Windows (PowerShell)**
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+```
+
+**Linux / macOS**
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Závislosti sa nainštalujú len do priečinka `.venv` v tomto repe.
+
+## Príprava dát (ETL)
+
+1. Stiahni [slovakia-latest.osm.pbf](https://download.geofabrik.de/europe/slovakia-latest.osm.pbf) do koreňového priečinka repa.
+2. Spusti (na Linuxe a macOS použi `.venv/bin/python`):
+
+```powershell
+.\.venv\Scripts\python etl/build_poi.py slovakia-latest.osm.pbf --bbox 18.58,48.76,19.34,49.27
+```
+
+Výstupom je `public/data/sk_fatra_poi.parquet`. Dlaždice výšok sa ukladajú do `.cache/`, takže sa pri ďalšom spustení nesťahujú znova.
+
+Kvalitu vstupných OSM dát vypíše `etl/check_osm.py` s rovnakými argumentmi.
+
+## Zdroje dát a atribúcie
+
+- Body záujmu, turistické trasy a hranice regiónov: © [prispievatelia OpenStreetMap](https://www.openstreetmap.org/copyright), licencia ODbL, export [Geofabrik](https://download.geofabrik.de/europe/slovakia.html)
+- Výšky: [Mapterhorn](https://mapterhorn.com/attribution), zdroj DMR 5.0 © ÚGKK SR, licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
