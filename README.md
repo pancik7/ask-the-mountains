@@ -33,6 +33,19 @@ Výstupom je `public/data/sk_fatra_poi.parquet`. Dlaždice výšok sa ukladajú 
 
 Kvalitu vstupných OSM dát vypíše `etl/check_osm.py` s rovnakými argumentmi.
 
+## Spustenie appky
+
+Potrebuješ Node.js 20.19 alebo novší v rade 20, prípadne 22.12 a novší.
+
+```bash
+npm install
+npm run dev
+```
+
+- `npm run build` pripraví statickú appku do `dist/`
+
+DuckDB-Wasm si podporu formátu Parquet sťahuje za behu z `extensions.duckdb.org`.
+
 ## Zdroje dát a atribúcie
 
 - Body záujmu, turistické trasy a hranice regiónov: © [prispievatelia OpenStreetMap](https://www.openstreetmap.org/copyright), licencia ODbL, export [Geofabrik](https://download.geofabrik.de/europe/slovakia.html)
