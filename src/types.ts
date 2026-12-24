@@ -6,6 +6,22 @@ export type Region = (typeof REGIONS)[number];
 
 export type SortOrder = 'ele_desc' | 'ele_asc' | 'water_asc';
 
+/** Pomenovaný bod, od ktorého sa dá merať vzdialenosť. */
+export interface Place {
+  name: string;
+  lon: number;
+  lat: number;
+  /** Obec alebo osada, inak bod z `poi`. */
+  settlement: boolean;
+}
+
+/** Okolie miesta. Rovnaký názov môže mať viac bodov, stačí byť blízko jedného. */
+export interface Near {
+  name: string;
+  points: [lon: number, lat: number][];
+  maxM: number;
+}
+
 /** Hranica výšky: „nad 1000“ je bez hraničnej hodnoty, „od 1000“ s ňou. */
 export interface Bound {
   value: number;
@@ -19,6 +35,7 @@ export interface PoiFilter {
   regions: Region[];
   /** Slová z názvu, stačia ich začiatky a musia platiť všetky. */
   name?: string;
+  near?: Near;
   minEle?: Bound;
   maxEle?: Bound;
   /** Najväčšia vzdialenosť od prameňa v metroch. */
@@ -55,4 +72,6 @@ export interface Poi {
   ele_m: number;
   has_ele: boolean;
   dist_water_m: number;
+  /** Vzdialenosť od hľadaného miesta, len keď je vo filtri. */
+  dist_place_m?: number;
 }

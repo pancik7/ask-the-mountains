@@ -18,6 +18,7 @@ export interface MapHandlers {
 }
 
 const FRAME_MARGIN = 40;
+const FRAME_MAX_ZOOM = 13;
 /** Na mobile je dole nad panelom rozbalená atribúcia. */
 const MOBILE_BOTTOM_MARGIN = 90;
 
@@ -36,6 +37,87 @@ const boundsOf = (pois: Poi[]) =>
   pois.reduce((box, poi) => box.extend([poi.lon, poi.lat]), new LngLatBounds());
 
 const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2);
+
+interface Camera {
+  center: [lon: number, lat: number];
+  zoom: number;
+  /** Výška stredu mapy v metroch aj s prevýšením. */
+  elevation: number;
+}
+
+interface FrameOptions {
+  width: number;
+  height: number;
+  /** Miesto zakryté panelom. */
+  padding: { top: number; right: number; bottom: number; left: number };
+  /** Odstup bodov od okrajov voľného miesta. */
+  margins: { top: number; right: number; bottom: number; left: number };
+  minZoom: number;
+  maxZoom: number;
+}
+
+const FRAME_STEPS = 12;
+
+/**
+ * Upraví pohľad tak, aby boli všetky body vo voľnom mieste. MapLibre pri výpočte neráta s výškou bodov,
+ * preto sa pri naklonenej mape vysoko položené body dostanú za panel alebo mimo obrazovky.
+ */
+export function frameCamera(pois: Poi[], start: Camera, options: FrameOptions): Camera {
+  const { width, height, padding, margins, minZoom, maxZoom } = options;
+  const free = {
+    left: padding.left + margins.left,
+    right: width - padding.right - margins.right,
+    top: padding.top + margins.top,
+    bottom: height - padding.bottom - margins.bottom,
+  };
+  const { elevation } = start;
+  let [lon, lat] = start.center;
+  let { zoom } = start;
+
+  /** Obdĺžnik bodov na obrazovke, null ak je niektorý za kamerou. */
+  const boxAt = (longitude: number, latitude: number) => {
+    const viewport = new WebMercatorViewport({
+      width, height, longitude, latitude, zoom, pitch: PITCH, bearing: 0, padding, position: [0, 0, elevation],
+    });
+    const m = viewport.viewProjectionMatrix;
+    const box = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
+    for (const poi of pois) {
+      const at = [poi.lon, poi.lat, poi.ele_m * TERRAIN_EXAGGERATION];
+      const [px, py, pz] = viewport.projectPosition(at);
+      if (m[3] * px + m[7] * py + m[11] * pz + m[15] <= 0) return null;
+      const [x, y] = viewport.project(at);
+      box.left = Math.min(box.left, x);
+      box.right = Math.max(box.right, x);
+      box.top = Math.min(box.top, y);
+      box.bottom = Math.max(box.bottom, y);
+    }
+    return { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2, w: box.right - box.left, h: box.bottom - box.top };
+  };
+
+  for (let step = 0; step < FRAME_STEPS; step++) {
+    const box = boxAt(lon, lat);
+    if (!box) {
+      zoom -= 1;
+      continue;
+    }
+    // Posun stredu mapy o malý kúsok ukáže, ako sa pohne stred bodov na obrazovke.
+    const delta = 20 / 2 ** zoom;
+    const east = boxAt(lon + delta, lat);
+    const north = boxAt(lon, lat + delta);
+    if (east && north) {
+      const [a, b, c, d] = [east.x - box.x, north.x - box.x, east.y - box.y, north.y - box.y];
+      const [dx, dy] = [(free.left + free.right) / 2 - box.x, (free.top + free.bottom) / 2 - box.y];
+      const determinant = a * d - b * c;
+      if (determinant) {
+        lon += (delta * (d * dx - b * dy)) / determinant;
+        lat += (delta * (a * dy - c * dx)) / determinant;
+      }
+    }
+    const scale = Math.min((free.right - free.left) / Math.max(box.w, 1), (free.bottom - free.top) / Math.max(box.h, 1));
+    zoom = Math.min(Math.max(zoom + Math.log2(scale), minZoom), maxZoom);
+  }
+  return { center: [lon, lat], zoom, elevation };
+}
 
 /** Mapa s výsledkami. Bežný pohyb rešpektuje systémové obmedzenie animácií. */
 export class MapView {
@@ -128,8 +210,22 @@ export class MapView {
 
   /** Ukáže všetky výsledky, bez výsledkov celé územie. */
   frame(pois: Poi[]): void {
-    const bounds = pois.length ? boundsOf(pois) : AREA_BOUNDS;
-    this.map.fitBounds(bounds, { padding: this.frameMargins(), pitch: PITCH, maxZoom: 13 });
+    const margins = this.frameMargins();
+    const bounds = pois.length ? boundsOf(pois) : new LngLatBounds(AREA_BOUNDS);
+    const start = this.map.cameraForBounds(bounds, { padding: margins, maxZoom: FRAME_MAX_ZOOM });
+    if (!pois.length || start?.zoom === undefined) {
+      this.map.fitBounds(bounds, { padding: margins, pitch: PITCH, maxZoom: FRAME_MAX_ZOOM });
+      return;
+    }
+    const { clientWidth: width, clientHeight: height } = this.map.getContainer();
+    const { top = 0, right = 0, bottom = 0, left = 0 } = this.map.getPadding();
+    const elevation = pois.reduce((sum, poi) => sum + poi.ele_m, 0) / pois.length;
+    const camera = frameCamera(
+      pois,
+      { center: bounds.getCenter().toArray(), zoom: start.zoom, elevation: elevation * TERRAIN_EXAGGERATION },
+      { width, height, padding: { top, right, bottom, left }, margins, minZoom: this.limits.min, maxZoom: FRAME_MAX_ZOOM },
+    );
+    this.fly(camera.center, camera.zoom, elevation, 0);
   }
 
   private frameMargins() {
@@ -157,7 +253,7 @@ export class MapView {
     this.fly(bounds.getCenter(), zoom, elevation);
   }
 
-  private fly(center: LngLatLike, zoom: number, elevation: number): void {
+  private fly(center: LngLatLike, zoom: number, elevation: number, bearing = this.map.getBearing()): void {
     // Dobehnutie predošlého preletu vypne jeho úpravu výšky, preto ho zastavíme ako prvý.
     this.map.stop();
     // MapLibre 5.24 počas preletu nechá stred mapy v pôvodnej výške a bod by skončil mimo stredu.
@@ -168,7 +264,7 @@ export class MapView {
     this.map.once('moveend', () => {
       this.map.transformCameraUpdate = null;
     });
-    this.map.flyTo({ center, zoom, pitch: PITCH, easing: (t) => (progress = easeInOut(t)) });
+    this.map.flyTo({ center, zoom, bearing, pitch: PITCH, easing: (t) => (progress = easeInOut(t)) });
   }
 
   private panelIsBeside(): boolean {

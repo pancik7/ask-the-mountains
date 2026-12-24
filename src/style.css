@@ -6,6 +6,7 @@
   --text: #1d282c;
   --muted: #56666c;
   --accent: #a85500;
+  --tint: #fdf1e3;
   /* Rovnaký obrys, aký majú tlačidlá MapLibre. */
   --outline: 0 0 0 2px rgb(0 0 0 / 10%);
   font: 16px/1.45 system-ui, sans-serif;
@@ -56,8 +57,8 @@ body {
 .collapsed .panel-header { padding-bottom: 14px; }
 .collapsed .collapse svg { transform: rotate(180deg); }
 
-h1 { margin: 0; font-size: 1.6rem; }
-h2 { margin: 24px 0 8px; font-size: 1rem; }
+h1 { margin: 0; font-size: 1.35rem; }
+h2 { margin: 12px 0 6px; color: var(--muted); font-size: 0.8125rem; font-weight: 600; }
 
 button, input, select {
   min-width: 0;
@@ -74,27 +75,77 @@ button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: 0.5; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.ask { display: flex; gap: 8px; margin: 12px 0; }
+.ask { display: flex; gap: 8px; margin: 8px 0; }
 .ask input { flex: 1; }
-.ask button, button[aria-pressed='true'] {
+/* Veta, ktorú medzitým zmenili filtre. */
+.ask input.edited { color: var(--muted); font-style: italic; }
+.note { margin: -4px 0 8px; color: var(--muted); font-size: 0.8125rem; }
+.ask button {
   border-color: var(--accent);
   background: var(--accent);
   color: #fff;
 }
 
-.scenarios, .categories { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Malé tlačidlá: príklady otázok a platné filtre. */
+.chip { padding: 3px 10px; border-radius: 999px; font-size: 0.8125rem; }
+.chip.active { border-color: var(--accent); background: var(--tint); }
+.chip.clear { border-color: transparent; background: none; color: var(--muted); text-decoration: underline; }
+.examples, .filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.examples { margin-bottom: 14px; }
+.filter-bar { margin-top: 8px; }
+/* Na celú šírku a vo farbe odkazu, aby sa medzi malými tlačidlami nestratilo. */
+.filter-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-color: var(--accent);
+  background: var(--bg);
+  color: var(--accent);
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.filter-toggle:hover, .filter-toggle[aria-expanded='true'] { background: var(--tint); }
+.filter-toggle svg { display: block; width: 20px; height: 20px; fill: currentColor; }
+.filter-count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 20px;
+  text-align: center;
+}
+.filter-toggle .chevron { margin-left: auto; transform: rotate(-90deg); }
+.filter-toggle[aria-expanded='true'] .chevron { transform: rotate(90deg); }
+.active-filters { display: contents; }
+
+.categories { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.categories button { display: flex; align-items: center; gap: 6px; padding: 6px; font-size: 0.875rem; }
+.categories .category-icon { width: 20px; height: 20px; }
+/* Jemný podklad, aby plnú farbu malo len hlavné tlačidlo a ikony ostali čitateľné. */
+.categories button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  font-weight: 600;
+}
 
 .tags {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  margin-top: 10px;
 }
-.categories, .tag.wide { grid-column: 1 / -1; }
+.tag.wide { grid-column: 1 / -1; }
 .tag { display: grid; gap: 4px; color: var(--muted); font-size: 0.875rem; }
 .tag input, .tag select { width: 100%; color: var(--text); font-size: 1rem; }
 .tag.active input { border-color: var(--accent); }
 
-.unknown { color: var(--accent); }
+.unknown { margin: 8px 0; color: var(--accent); font-size: 0.875rem; }
 .status { color: var(--muted); }
 .summary {
   display: flex;
@@ -102,31 +153,23 @@ button:disabled { opacity: 0.5; cursor: default; }
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 16px 0;
+  margin: 12px 0;
 }
 .summary .status { margin: 0; }
-.show-all { display: flex; align-items: center; gap: 8px; }
-.show-all svg { flex: none; width: 20px; height: 20px; fill: currentColor; }
-.status.error { color: #b3261e; }
+.show-all { display: flex; align-items: center; gap: 5px; }
+.show-all svg { flex: none; width: 16px; height: 16px; fill: currentColor; }
+.status.error { margin: 8px 0; color: #b3261e; }
 
-details { margin-top: 16px; }
 summary { cursor: pointer; }
-pre {
-  overflow-x: auto;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel);
-  font-size: 0.875rem;
-}
 
 .results { margin: 0; padding: 0; list-style: none; }
 .results li { border-top: 1px solid var(--line); }
 .results button {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
+  padding: 7px 8px;
   border-color: transparent;
   background: none;
   text-align: left;
@@ -138,11 +181,12 @@ pre {
 }
 .result-text { flex: 1; min-width: 0; }
 .results strong { overflow-wrap: anywhere; }
+.result-title { display: flex; justify-content: space-between; gap: 10px; }
 .results small { display: block; color: var(--muted); }
+.results small span { white-space: nowrap; }
 .elevation { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .category-icon { flex: none; width: 26px; height: 26px; }
-.categories button { display: flex; align-items: center; gap: 8px; }
 
 /* Tlačidlo má rozmery a vzhľad ako priblíženie z MapLibre nad ním. */
 .map-controls { position: relative; margin-top: 0; }
@@ -197,6 +241,8 @@ a { color: inherit; }
   .map-controls fieldset { max-height: calc(50dvh - 120px); }
   #app:has(.panel.collapsed) .map-controls fieldset { max-height: calc(100dvh - 200px); }
   #app:has(.panel.collapsed) .maplibregl-ctrl-bottom-right { bottom: 72px; }
+  /* Na mobile rozhoduje každý riadok, otázku vysvetľuje aj text v poli. */
+  .panel > label { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   .collapse svg { transform: rotate(-90deg); }
   .collapsed .collapse svg { transform: rotate(90deg); }
 }

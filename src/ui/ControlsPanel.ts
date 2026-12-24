@@ -1,9 +1,11 @@
 import chevronIcon from '../icons/chevron_left.svg?raw';
 import locationIcon from '../icons/location_searching.svg?raw';
+import tuneIcon from '../icons/tune.svg?raw';
+import { hasConditions } from '../db/nlParser';
 import { MARKER_URLS } from '../map/icons';
 import { CATEGORIES, REGIONS } from '../types';
 import type {
-  Bound, Category, ParseResult, Poi, PoiFilter, Region, SortOrder,
+  Bound, Category, Near, ParseResult, Poi, PoiFilter, Region, SortOrder,
 } from '../types';
 
 const CATEGORY_LABELS: Record<Category, { many: string; one: string; unnamed: string }> = {
@@ -27,17 +29,26 @@ const SORT_LABELS: Record<SortOrder, string> = {
   water_asc: 'najbližšie k prameňu',
 };
 
-const SCENARIOS = ['Útulne nad 1 200 m', 'Vrcholy nad 1 500 m', 'Prameň pri chate'];
-const EXAMPLE = 'Ukáž mi top 10 útulní nad 1000 m do 400 m od vody vo Veľkej Fatre';
+const SCENARIOS = [
+  'Útulne nad 1 200 m', 'Vrcholy nad 1 500 m', 'Chaty pri Martine', 'Chaty pri prameni', 'Top 5 sediel',
+];
+const DEFAULT_SORT: SortOrder = 'ele_desc';
 const MAX_ROWS = 200;
 
 const meters = new Intl.NumberFormat('sk-SK', { maximumFractionDigits: 0 });
+const kilometers = new Intl.NumberFormat('sk-SK', { maximumFractionDigits: 1 });
+const distance = (value: number) =>
+  (value < 1000 ? `${meters.format(value)} m` : `${kilometers.format(value / 1000)} km`);
 
 export interface PanelHandlers {
   /** Používateľ odoslal vetu. */
   onText(text: string): void;
   /** Používateľ upravil štítky. */
   onFilter(filter: PoiFilter): void;
+  /** Používateľ vypol poslednú kategóriu. */
+  onNoCategory(filter: PoiFilter): void;
+  /** Nájde miesto, ktoré používateľ napísal do štítka. */
+  findPlace(text: string): Near | undefined;
   /** Používateľ vybral výsledok v zozname. */
   onSelect(poi: Poi): void;
   /** Používateľ chce vidieť všetky výsledky na mape. */
@@ -74,24 +85,38 @@ export class ControlsPanel {
   readonly mapElement = el('div', { className: 'map' });
   readonly panelElement = el('main', { className: 'panel' });
   private readonly input = el('input', {
-    type: 'text', id: 'question', placeholder: EXAMPLE, autocomplete: 'off',
+    type: 'text', id: 'question', placeholder: 'Napíš, čo hľadáš', autocomplete: 'off',
   });
   private readonly buttons: HTMLButtonElement[] = [];
-  private readonly tags = el('div', { className: 'tags' });
+  private readonly examples = el('div', { className: 'examples' });
+  private readonly heading = el('h2', { textContent: 'Takto som ti rozumel', hidden: true });
+  private readonly editedNote = el('p', { className: 'note', textContent: 'Upravené filtrami', hidden: true });
+  /** Chyby a nepochopené otázky sú hneď pod otázkou, aby ich bolo vidno bez posúvania. */
+  private readonly message = el('p', { className: 'status error', hidden: true });
+  private readonly activeFilters = el('div', { className: 'active-filters' });
+  private readonly filterCount = el('span', { className: 'filter-count', hidden: true });
+  private readonly filterToggle = el('button', { type: 'button', className: 'filter-toggle', innerHTML: tuneIcon },
+    'Filtre', this.filterCount, el('span', { className: 'chevron', innerHTML: chevronIcon }));
+  private readonly clearButton = el('button', {
+    type: 'button', className: 'chip clear', textContent: 'Vymazať všetko', hidden: true,
+  });
+  private readonly tags = el('div', { className: 'tags', id: 'filters' });
+  /** Či filter pochádza z vety. Po ručnej úprave už veta ani jej nepochopené časti neplatia. */
+  private fromText = false;
   private readonly categories = el('div', { className: 'categories' });
   private filter: PoiFilter | undefined;
   private readonly unknown = el('p', { className: 'unknown', hidden: true });
   private readonly status = el('p', { className: 'status' });
   private readonly showAll = el('button', {
-    type: 'button', className: 'show-all', innerHTML: `${locationIcon}Zamerať v mape`, hidden: true,
+    type: 'button', className: 'chip show-all', innerHTML: `${locationIcon}Zamerať v mape`, hidden: true,
   });
-  private readonly sql = el('code');
   private readonly mapNotice = el('p', { className: 'status error', hidden: true });
   private readonly results = el('ol', { className: 'results' });
   private readonly rows = new Map<string, HTMLLIElement>();
 
   constructor(root: HTMLElement, private readonly handlers: PanelHandlers) {
     this.status.setAttribute('role', 'status');
+    this.message.setAttribute('role', 'alert');
     this.categories.setAttribute('role', 'group');
     this.categories.setAttribute('aria-label', 'Kategórie');
     this.showAll.addEventListener('click', () => handlers.onShowAll());
@@ -100,17 +125,23 @@ export class ControlsPanel {
     const form = el('form', { className: 'ask' }, this.input, submit);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      handlers.onText(this.input.value);
+      this.ask(this.input.value);
     });
+    // Rozpísaná veta je nová otázka, nie upravená stará.
+    this.input.addEventListener('input', () => this.markEdited(false));
 
-    const scenarios = el('div', { className: 'scenarios' });
+    this.filterToggle.setAttribute('aria-controls', this.tags.id);
+    this.filterToggle.addEventListener('click', () => this.setFiltersOpen(Boolean(this.tags.hidden)));
+    this.setFiltersOpen(false);
+    this.clearButton.addEventListener('click', () => this.clearAll());
+
     for (const text of SCENARIOS) {
-      const button = el('button', { type: 'button', textContent: text });
+      const button = el('button', { type: 'button', className: 'chip', textContent: text });
       button.addEventListener('click', () => {
         this.input.value = text;
-        handlers.onText(text);
+        this.ask(text);
       });
-      scenarios.append(button);
+      this.examples.append(button);
       this.buttons.push(button);
     }
     this.buttons.push(submit);
@@ -119,17 +150,50 @@ export class ControlsPanel {
       this.header(),
       el('label', { htmlFor: 'question', textContent: 'Opýtaj sa na Turiec, Malú a Veľkú Fatru' }),
       form,
-      scenarios,
-      el('h2', { textContent: 'Takto som ti rozumel' }),
-      this.tags,
+      this.editedNote,
+      this.message,
       this.unknown,
-      el('details', {}, el('summary', { textContent: 'SQL dotaz' }), el('pre', {}, this.sql)),
+      this.examples,
+      this.heading,
+      this.categories,
+      this.filterToggle,
+      this.tags,
+      el('div', { className: 'filter-bar' }, this.activeFilters, this.clearButton),
       this.mapNotice,
       el('div', { className: 'summary' }, this.status, this.showAll),
       this.results,
       this.attribution(),
     );
     root.append(this.mapElement, this.panelElement);
+  }
+
+  private ask(text: string): void {
+    this.fromText = true;
+    this.handlers.onText(text);
+  }
+
+  /** Ručná zmena filtra. Po zrušení poslednej podmienky sa nesmie zobraziť všetko. */
+  private edit(filter: PoiFilter): void {
+    this.fromText = false;
+    const emptied = !hasConditions(filter) && this.filter !== undefined && hasConditions(this.filter);
+    if (emptied) this.handlers.onNoCategory(filter);
+    else this.handlers.onFilter(filter);
+  }
+
+  private clearAll(): void {
+    this.input.value = '';
+    this.fromText = false;
+    this.handlers.onNoCategory({ categories: [], regions: [], sort: DEFAULT_SORT });
+  }
+
+  private setFiltersOpen(open: boolean): void {
+    this.tags.hidden = !open;
+    this.filterToggle.setAttribute('aria-expanded', String(open));
+  }
+
+  private markEdited(edited: boolean): void {
+    this.editedNote.hidden = !edited;
+    this.input.classList.toggle('edited', edited);
   }
 
   /** Názov s tlačidlom, ktoré schová zvyšok panela. Obsah panela sa pritom nemení. */
@@ -162,20 +226,31 @@ export class ControlsPanel {
   }
 
   setStatus(text: string, isError = false): void {
-    this.status.textContent = text;
-    this.status.classList.toggle('error', isError);
+    this.status.textContent = isError ? '' : text;
+    this.message.textContent = isError ? text : '';
+    this.message.hidden = !isError;
   }
 
-  showInterpretation({ filter, unknown }: ParseResult, displaySql: string): void {
+  showInterpretation({ filter, unknown }: ParseResult): void {
     this.filter = filter;
     this.renderTags(filter);
-    this.unknown.hidden = unknown.length === 0;
-    this.unknown.textContent = `Nerozumel som: ${unknown.map((text) => `„${text}“`).join(', ')}`;
-    this.sql.textContent = displaySql;
+    this.renderActiveFilters(filter);
+    const count = this.activeFilters.childElementCount;
+    this.filterCount.textContent = String(count);
+    this.filterCount.hidden = count === 0;
+    const active = filter.categories.length > 0 || count > 0;
+    const misunderstood = this.fromText && unknown.length > 0;
+    this.heading.hidden = !this.fromText || !active;
+    this.clearButton.hidden = !active && !misunderstood;
+    this.markEdited(!this.fromText && this.input.value.trim() !== '');
+    this.unknown.hidden = !misunderstood;
+    this.unknown.textContent =
+      `Nerozumel som a nezohľadnil: ${unknown.map((text) => `„${text}“`).join(', ')}`;
   }
 
   clearResults(): void {
     this.showAll.hidden = true;
+    this.examples.hidden = false;
     this.rows.clear();
     this.results.replaceChildren();
   }
@@ -189,12 +264,13 @@ export class ControlsPanel {
       this.setStatus(`Počet výsledkov: ${pois.length}`);
     }
     this.clearResults();
-    // Pri hľadaní podľa názvu tlačidlá ukážu nájdené kategórie, filtrom sa stanú až po kliknutí.
-    if (this.filter?.name && !this.filter.categories.length) {
+    // Bez zvolenej kategórie tlačidlá ukážu nájdené kategórie, filtrom sa stanú až po kliknutí.
+    if (this.filter && !this.filter.categories.length) {
       this.renderCategories(this.filter, CATEGORIES.filter((category) =>
         pois.some((poi) => poi.category === category)));
     }
     this.showAll.hidden = pois.length === 0;
+    this.examples.hidden = pois.length > 0;
     this.results.append(...pois.slice(0, MAX_ROWS).map((poi) => this.resultRow(poi)));
   }
 
@@ -213,20 +289,24 @@ export class ControlsPanel {
   }
 
   private resultRow(poi: Poi): HTMLLIElement {
-    const labels = CATEGORY_LABELS[poi.category];
-    const details = [labels.one, REGION_LABELS[poi.region]];
+    // Kategóriu ukazuje ikona, bod bez názvu ju má v názve.
+    const details = [REGION_LABELS[poi.region]];
     if (poi.category !== 'spring') details.push(`prameň ${meters.format(poi.dist_water_m)} m`);
+    if (poi.dist_place_m !== undefined && this.filter?.near) {
+      details.push(`${this.filter.near.name} ${distance(poi.dist_place_m)}`);
+    }
     const elevation = el('span', {
       className: 'elevation',
       title: poi.has_ele ? 'Výška z OpenStreetMap' : 'Výška z modelu terénu',
       textContent: poiElevation(poi),
     });
     const button = el('button', { type: 'button' },
-      categoryIcon(poi.category),
+      el('img', { className: 'category-icon', src: MARKER_URLS[poi.category], alt: CATEGORY_LABELS[poi.category].one }),
       el('span', { className: 'result-text' },
-        el('strong', { textContent: poiName(poi) }),
-        el('small', { textContent: details.join(' · ') })),
-      elevation);
+        el('span', { className: 'result-title' }, el('strong', { textContent: poiName(poi) }), elevation),
+        // Riadok sa láme len medzi údajmi, nie vnútri nich.
+        el('small', {}, ...details.flatMap((text, i) =>
+          [el('span', { textContent: i < details.length - 1 ? `${text} ·` : text }), ' ']))));
     button.setAttribute('aria-pressed', 'false');
     button.addEventListener('click', () => this.handlers.onSelect(poi));
     const row = el('li', {}, button);
@@ -239,25 +319,51 @@ export class ControlsPanel {
       const pressed = active.includes(category);
       const button = el('button', { type: 'button' }, categoryIcon(category), CATEGORY_LABELS[category].many);
       button.setAttribute('aria-pressed', String(pressed));
-      button.addEventListener('click', () =>
-        this.handlers.onFilter({
-          ...filter,
-          categories: pressed ? active.filter((item) => item !== category) : [...active, category],
-        }));
+      button.addEventListener('click', () => {
+        const categories = pressed ? active.filter((item) => item !== category) : [...active, category];
+        // Prázdny zoznam vo filtri znamená všetky kategórie, preto sa vypnutie poslednej rieši zvlášť.
+        this.fromText = false;
+        if (categories.length) this.handlers.onFilter({ ...filter, categories });
+        else this.handlers.onNoCategory({ ...filter, categories });
+      });
       return button;
     }));
   }
 
+  /** Štítky len tých podmienok, ktoré platia. Kliknutie podmienku zruší. */
+  private renderActiveFilters(filter: PoiFilter): void {
+    const chips: [text: string, without: Partial<PoiFilter>][] = [];
+    const { name, near, minEle, maxEle, maxWaterM, limit, sort } = filter;
+    if (name) chips.push([`názov: ${name}`, { name: undefined }]);
+    if (near) chips.push([`${near.name} do ${distance(near.maxM)}`, { near: undefined }]);
+    for (const region of filter.regions) {
+      chips.push([REGION_LABELS[region], { regions: filter.regions.filter((item) => item !== region) }]);
+    }
+    if (minEle) chips.push([`${minEle.inclusive ? 'od' : 'nad'} ${meters.format(minEle.value)} m`, { minEle: undefined }]);
+    if (maxEle) chips.push([`${maxEle.inclusive ? 'do' : 'pod'} ${meters.format(maxEle.value)} m`, { maxEle: undefined }]);
+    if (maxWaterM !== undefined) chips.push([`prameň do ${distance(maxWaterM)}`, { maxWaterM: undefined }]);
+    if (limit !== undefined) chips.push([`najviac ${limit}`, { limit: undefined }]);
+    if (sort !== DEFAULT_SORT) chips.push([SORT_LABELS[sort], { sort: DEFAULT_SORT }]);
+    this.activeFilters.replaceChildren(...chips.map(([text, without]) => {
+      const chip = el('button', { type: 'button', className: 'chip active', title: 'Zrušiť filter' }, `${text} ×`);
+      chip.setAttribute('aria-label', `Zrušiť filter ${text}`);
+      chip.addEventListener('click', () => this.edit({ ...filter, ...without }));
+      return chip;
+    }));
+  }
+
   private renderTags(filter: PoiFilter): void {
-    const change = (patch: Partial<PoiFilter>) => this.handlers.onFilter({ ...filter, ...patch });
+    const change = (patch: Partial<PoiFilter>) => this.edit({ ...filter, ...patch });
     this.renderCategories(filter, filter.categories);
 
     const bound = (value: number | undefined, current?: Bound): Bound | undefined =>
       value === undefined ? undefined : { value, inclusive: current?.inclusive ?? true };
 
     this.tags.replaceChildren(
-      this.categories,
       this.nameTag(filter.name, (name) => change({ name })),
+      this.placeTag(filter.near, (near) => change({ near })),
+      ...(filter.near ? [this.numberTag('Od miesta do (km)', filter.near.maxM / 1000, (value) =>
+        change({ near: value === undefined ? undefined : { ...filter.near!, maxM: value * 1000 } }))] : []),
       this.regionTag(filter, change),
       this.numberTag(`Výška ${filter.minEle?.inclusive === false ? 'nad' : 'od'} (m)`, filter.minEle?.value,
         (value) => change({ minEle: bound(value, filter.minEle) })),
@@ -284,6 +390,19 @@ export class ControlsPanel {
     const input = el('input', { type: 'text', placeholder: '–', autocomplete: 'off', value: value ?? '' });
     input.addEventListener('change', () => onChange(input.value.trim() || undefined));
     return el('label', { className: value === undefined ? 'tag wide' : 'tag wide active' }, 'Názov', input);
+  }
+
+  private placeTag(near: Near | undefined, onChange: (near?: Near) => void): HTMLElement {
+    const input = el('input', { type: 'text', placeholder: '–', autocomplete: 'off', value: near?.name ?? '' });
+    input.addEventListener('input', () => input.setCustomValidity(''));
+    input.addEventListener('change', () => {
+      const text = input.value.trim();
+      const found = text ? this.handlers.findPlace(text) : undefined;
+      input.setCustomValidity(text && !found ? 'Toto miesto nepoznám. Skús celý názov obce, vrcholu alebo chaty.' : '');
+      if (input.reportValidity()) onChange(found);
+    });
+    const count = near && near.points.length > 1 ? ` (rovnaký názov má viac miest: ${near.points.length})` : '';
+    return el('label', { className: near ? 'tag wide active' : 'tag wide' }, `V okolí miesta${count}`, input);
   }
 
   private numberTag(

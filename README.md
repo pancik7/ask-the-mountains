@@ -43,6 +43,12 @@ Hranicu územia pripraví `etl/build_area.py`, výstupom je `public/data/sk_fatr
 .\.venv\Scripts\python etl/build_area.py slovakia-latest.osm.pbf
 ```
 
+Obce a osady pre hľadanie podľa miesta pripraví `etl/build_places.py`, výstupom je `public/data/sk_fatra_places.json`:
+
+```powershell
+.\.venv\Scripts\python etl/build_places.py slovakia-latest.osm.pbf --bbox 18.58,48.76,19.34,49.27
+```
+
 Kvalitu vstupných OSM dát vypíše `etl/check_osm.py` s rovnakými argumentmi.
 
 ## Spustenie appky
@@ -58,7 +64,7 @@ npm run dev
 
 ## Zdroje dát a atribúcie
 
-- Body záujmu, turistické trasy a hranice regiónov: © [prispievatelia OpenStreetMap](https://www.openstreetmap.org/copyright), licencia ODbL, export [Geofabrik](https://download.geofabrik.de/europe/slovakia.html)
+- Body záujmu, obce, turistické trasy a hranice regiónov: © [prispievatelia OpenStreetMap](https://www.openstreetmap.org/copyright), licencia ODbL, export [Geofabrik](https://download.geofabrik.de/europe/slovakia.html)
 - Výšky: [Mapterhorn](https://mapterhorn.com/attribution), zdroj DMR 5.0 © ÚGKK SR, licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - Podkladová mapa: [OpenFreeMap](https://openfreemap.org/) © [OpenMapTiles](https://openmaptiles.org/), dáta © [prispievatelia OpenStreetMap](https://www.openstreetmap.org/copyright)
 - Ikony: [Material Symbols](https://github.com/google/material-design-icons) od Google, licencia [Apache 2.0](src/icons/LICENSE)

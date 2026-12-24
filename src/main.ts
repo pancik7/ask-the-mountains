@@ -1,34 +1,60 @@
 import './style.css';
 import { openPoiDatabase } from './db/duckdb';
 import type { RunQuery } from './db/duckdb';
-import { compileFilterToSql, indexNames, parseQuery } from './db/nlParser';
+import {
+  compileFilterToSql, findPlace, hasConditions, indexNames, indexPlaces, parseQuery,
+} from './db/nlParser';
 import type { MapView } from './map/mapView';
 import type { ParseResult, Poi, PoiFilter } from './types';
 import { ControlsPanel, describePois } from './ui/ControlsPanel';
 
 let runQuery: RunQuery | undefined;
 let names = indexNames([]);
+let places = indexPlaces([]);
 let mapView: MapView | undefined;
 let latest = 0;
 let unknown: string[] = [];
 let pending: ParseResult | undefined;
 let results: Poi[] = [];
 let selectedId: string | undefined;
-let shownFilter: PoiFilter | undefined;
+const initial = parseQuery('');
+let shownFilter = initial.filter;
+/** Po štarte, po vypnutí všetkých kategórií a po nepochopenej vete je mapa prázdna. */
+let nothingShown = true;
 /** Najbližšie výsledky má mapa ukázať celé. Platí, aj keď hľadanie medzitým nahradí novšie. */
 let frameNext = false;
 
+/** Či sa filtre líšia najviac radením a počtom. */
+function sameConditions(a: PoiFilter, b: PoiFilter): boolean {
+  const conditions = (filter: PoiFilter) =>
+    compileFilterToSql({ ...filter, sort: 'ele_desc', limit: undefined }).displaySql;
+  return conditions(a) === conditions(b);
+}
+
 const panel = new ControlsPanel(document.querySelector<HTMLElement>('#app')!, {
   onText: (text) => {
+    const parsed = parseQuery(text, names, places);
+    if (parsed.unknown.length && !hasConditions(parsed.filter)) {
+      showNothing(parsed, 'Otázke som nerozumel, preto nič nehľadám. Skús napríklad „chaty nad 1000 m“.');
+      return;
+    }
     frameNext = true;
-    void search(parseQuery(text, names));
+    void search(parsed);
   },
-  // Pri zmene štítkov ostáva pohľad na mieste, presunie ho len iné územie alebo nový názov.
+  // Pri zmene štítkov ostáva pohľad na mieste, presunie ho len iné územie, nový názov alebo iné miesto.
   onFilter: (filter) => {
-    if (filter.regions.join('+') !== shownFilter?.regions.join('+')) frameNext = true;
-    if (filter.name && filter.name !== shownFilter?.name) frameNext = true;
+    // Prázdna mapa sa nesmie zaplniť len zmenou radenia alebo počtu.
+    if (nothingShown && !filter.categories.length && (!hasConditions(filter) || sameConditions(filter, shownFilter))) {
+      showNothing({ filter, unknown });
+      return;
+    }
+    if (filter.regions.join('+') !== shownFilter.regions.join('+')) frameNext = true;
+    if (filter.name && filter.name !== shownFilter.name) frameNext = true;
+    if (filter.near && filter.near.name !== shownFilter.near?.name) frameNext = true;
     void search({ filter, unknown });
   },
+  onNoCategory: (filter) => showNothing({ filter, unknown }),
+  findPlace: (text) => findPlace(text, places),
   onSelect: select,
   onShowAll: () => {
     selectedId = undefined;
@@ -59,13 +85,28 @@ function setResults(pois: Poi[]): void {
   frameNext = false;
 }
 
+/** Vyčistí mapu aj zoznam bez hľadania, pohľad ostane na mieste. */
+function showNothing(parsed: ParseResult, error = ''): void {
+  latest++;
+  pending = undefined;
+  nothingShown = true;
+  unknown = parsed.unknown;
+  shownFilter = parsed.filter;
+  panel.showInterpretation(parsed);
+  panel.clearResults();
+  setResults([]);
+  // Počas načítavania ostane viditeľný jeho stav.
+  if (runQuery) panel.setStatus(error, error !== '');
+}
+
 async function search(parsed: ParseResult): Promise<void> {
   // Staršia odpoveď nesmie prepísať novšiu.
   const request = ++latest;
+  nothingShown = false;
   unknown = parsed.unknown;
   shownFilter = parsed.filter;
   const query = compileFilterToSql(parsed.filter);
-  panel.showInterpretation(parsed, query.displaySql);
+  panel.showInterpretation(parsed);
   if (!runQuery) {
     pending = parsed;
     return;
@@ -89,8 +130,9 @@ async function startDatabase(): Promise<void> {
     const database = await openPoiDatabase();
     runQuery = database.runQuery;
     names = indexNames(database.names);
+    places = indexPlaces(database.places);
     panel.setReady(true);
-    panel.setStatus('Pripravené. Napíš vetu alebo vyber scenár.');
+    panel.setStatus('');
     // Štítky sa dajú meniť už počas načítavania, vtedy výsledky doplníme teraz.
     if (pending) void search(pending);
   } catch (error) {
@@ -117,9 +159,8 @@ async function startMap(): Promise<void> {
   }
 }
 
-const initial = parseQuery('');
 panel.setReady(false);
-panel.showInterpretation(initial, compileFilterToSql(initial.filter).displaySql);
+panel.showInterpretation(initial);
 panel.setStatus('Načítavam databázu, pri prvom spustení to môže chvíľu trvať…');
 void startDatabase();
 void startMap();
