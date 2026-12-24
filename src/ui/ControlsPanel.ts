@@ -1,7 +1,8 @@
-import { CATEGORY_COLORS } from '../map/config';
+import chevronIcon from '../icons/chevron_left.svg?raw';
+import { MARKER_URLS } from '../map/icons';
 import { CATEGORIES, REGIONS } from '../types';
 import type {
-  Bound, Category, ParseResult, Poi, PoiFilter, Region, SortOrder, ViewMode,
+  Bound, Category, ParseResult, Poi, PoiFilter, Region, SortOrder,
 } from '../types';
 
 const CATEGORY_LABELS: Record<Category, { many: string; one: string; unnamed: string }> = {
@@ -25,8 +26,6 @@ const SORT_LABELS: Record<SortOrder, string> = {
   water_asc: 'najbližšie k prameňu',
 };
 
-const MODE_LABELS: Record<ViewMode, string> = { points: 'Body', columns: 'Stĺpce podľa výšky' };
-
 const SCENARIOS = ['Útulne nad 1 200 m', 'Vrcholy nad 1 500 m', 'Prameň pri chate'];
 const EXAMPLE = 'Ukáž mi top 10 útulní nad 1000 m do 400 m od vody vo Veľkej Fatre';
 const MAX_ROWS = 200;
@@ -40,22 +39,22 @@ export interface PanelHandlers {
   onFilter(filter: PoiFilter): void;
   /** Používateľ vybral výsledok v zozname. */
   onSelect(poi: Poi): void;
-  onMode(mode: ViewMode): void;
 }
 
 const poiName = (poi: Poi) => poi.name ?? CATEGORY_LABELS[poi.category].unnamed;
 // Vlnovka označuje výšku z modelu terénu, nie z OpenStreetMap.
 const poiElevation = (poi: Poi) => `${poi.has_ele ? '' : '~'}${meters.format(poi.ele_m)} m`;
 
-/** Krátky popis bodu do bubliny na mape. */
-export function describePoi(poi: Poi): string {
+/** Krátky popis bodu alebo skupiny do bubliny na mape. */
+export function describePois(pois: Poi[]): string {
+  const [poi] = pois;
+  if (pois.length > 1) return `${CATEGORY_LABELS[poi.category].many}: ${pois.length}\nKlikni a priblíž`;
   return `${poiName(poi)}\n${CATEGORY_LABELS[poi.category].one} · ${poiElevation(poi)}`;
 }
 
-function swatch(category: Category): HTMLElement {
-  const dot = el('span', { className: 'swatch' });
-  dot.style.background = CATEGORY_COLORS[category];
-  return dot;
+/** Rovnaká ikona ako na mape. Názov kategórie je vždy vedľa nej, preto je alt prázdny. */
+function categoryIcon(category: Category): HTMLElement {
+  return el('img', { className: 'category-icon', src: MARKER_URLS[category], alt: '' });
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -106,7 +105,7 @@ export class ControlsPanel {
     this.buttons.push(submit);
 
     this.panelElement.append(
-      el('h1', { textContent: 'Ask the Mountains' }),
+      this.header(),
       el('label', { htmlFor: 'question', textContent: 'Opýtaj sa na Turiec, Malú a Veľkú Fatru' }),
       form,
       scenarios,
@@ -114,13 +113,32 @@ export class ControlsPanel {
       this.tags,
       this.unknown,
       el('details', {}, el('summary', { textContent: 'SQL dotaz' }), el('pre', {}, this.sql)),
-      this.modeSwitch(),
       this.mapNotice,
       this.status,
       this.results,
       this.attribution(),
     );
     root.append(this.mapElement, this.panelElement);
+  }
+
+  /** Názov s tlačidlom, ktoré schová zvyšok panela. Obsah panela sa pritom nemení. */
+  private header(): HTMLElement {
+    const button = el('button', { type: 'button', className: 'collapse', innerHTML: chevronIcon });
+    let scrollTop = 0;
+    const setCollapsed = (collapsed: boolean) => {
+      if (collapsed) scrollTop = this.panelElement.scrollTop;
+      this.panelElement.classList.toggle('collapsed', collapsed);
+      if (!collapsed) this.panelElement.scrollTop = scrollTop;
+      const title = collapsed ? 'Rozbaliť panel' : 'Zbaliť panel';
+      button.title = title;
+      button.setAttribute('aria-label', title);
+      button.setAttribute('aria-expanded', String(!collapsed));
+    };
+    button.addEventListener('click', () =>
+      setCollapsed(!this.panelElement.classList.contains('collapsed')));
+    setCollapsed(false);
+    return el('header', { className: 'panel-header' },
+      el('h1', { textContent: 'Ask the Mountains' }), button);
   }
 
   setMapNotice(text: string): void {
@@ -180,7 +198,7 @@ export class ControlsPanel {
       textContent: poiElevation(poi),
     });
     const button = el('button', { type: 'button' },
-      swatch(poi.category),
+      categoryIcon(poi.category),
       el('span', { className: 'result-text' },
         el('strong', { textContent: poiName(poi) }),
         el('small', { textContent: details.join(' · ') })),
@@ -200,7 +218,7 @@ export class ControlsPanel {
     categories.setAttribute('aria-label', 'Kategórie');
     for (const category of CATEGORIES) {
       const active = filter.categories.includes(category);
-      const button = el('button', { type: 'button' }, swatch(category), CATEGORY_LABELS[category].many);
+      const button = el('button', { type: 'button' }, categoryIcon(category), CATEGORY_LABELS[category].many);
       button.setAttribute('aria-pressed', String(active));
       button.addEventListener('click', () =>
         change({
@@ -259,22 +277,6 @@ export class ControlsPanel {
     select.value = value;
     select.addEventListener('change', () => onChange(select.value as T));
     return el('label', { className: 'tag' }, label, select);
-  }
-
-  private modeSwitch(): HTMLElement {
-    const group = el('div', { className: 'modes' });
-    group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', 'Zobrazenie na mape');
-    for (const mode of Object.keys(MODE_LABELS) as ViewMode[]) {
-      const button = el('button', { type: 'button', textContent: MODE_LABELS[mode] });
-      button.setAttribute('aria-pressed', String(mode === 'points'));
-      button.addEventListener('click', () => {
-        for (const other of group.children) other.setAttribute('aria-pressed', String(other === button));
-        this.handlers.onMode(mode);
-      });
-      group.append(button);
-    }
-    return group;
   }
 
   private attribution(): HTMLElement {

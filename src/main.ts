@@ -3,8 +3,8 @@ import { openPoiDatabase } from './db/duckdb';
 import type { RunQuery } from './db/duckdb';
 import { compileFilterToSql, parseQuery } from './db/nlParser';
 import type { MapView } from './map/mapView';
-import type { ParseResult, Poi, ViewMode } from './types';
-import { ControlsPanel, describePoi } from './ui/ControlsPanel';
+import type { ParseResult, Poi } from './types';
+import { ControlsPanel, describePois } from './ui/ControlsPanel';
 
 let runQuery: RunQuery | undefined;
 let mapView: MapView | undefined;
@@ -12,21 +12,16 @@ let latest = 0;
 let unknown: string[] = [];
 let pending: ParseResult | undefined;
 let results: Poi[] = [];
-let mode: ViewMode = 'points';
 let selectedId: string | undefined;
 
 const panel = new ControlsPanel(document.querySelector<HTMLElement>('#app')!, {
   onText: (text) => void search(parseQuery(text)),
   onFilter: (filter) => void search({ filter, unknown }),
   onSelect: select,
-  onMode: (next) => {
-    mode = next;
-    drawResults();
-  },
 });
 
 function drawResults(): void {
-  mapView?.show(results, mode, selectedId);
+  mapView?.show(results, selectedId);
 }
 
 function select(poi: Poi): void {
@@ -86,7 +81,7 @@ async function startMap(): Promise<void> {
   try {
     const { MapView } = await import('./map/mapView');
     mapView = new MapView(panel.mapElement, panel.panelElement, {
-      onSelect: select, onError: fail, describe: describePoi,
+      onSelect: select, onError: fail, describe: describePois,
     });
     if (results.length) {
       drawResults();

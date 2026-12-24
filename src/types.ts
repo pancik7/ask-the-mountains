@@ -6,9 +6,6 @@ export type Region = (typeof REGIONS)[number];
 
 export type SortOrder = 'ele_desc' | 'ele_asc' | 'water_asc';
 
-/** Zobrazenie výsledkov na mape. */
-export type ViewMode = 'points' | 'columns';
-
 /** Hranica výšky: „nad 1000“ je bez hraničnej hodnoty, „od 1000“ s ňou. */
 export interface Bound {
   value: number;

@@ -27,13 +27,34 @@ body {
   inset: 12px auto 12px 12px;
   width: 400px;
   overflow-y: auto;
-  padding: 18px;
+  padding: 0 18px 18px;
+  scroll-padding-top: 72px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--bg);
 }
 
-h1 { margin: 0 0 4px; font-size: 1.6rem; }
+/* Hlavička ostáva pri posúvaní navrchu, aby sa panel dal zbaliť kedykoľvek. */
+.panel-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0 8px;
+  background: var(--bg);
+}
+.collapse { display: grid; flex: none; padding: 6px; }
+.collapse svg { width: 22px; height: 22px; fill: currentColor; transition: transform 0.2s; }
+
+.panel.collapsed { bottom: auto; width: auto; height: auto; padding-bottom: 0; }
+.panel.collapsed > :not(.panel-header) { display: none; }
+.collapsed .panel-header { padding-bottom: 14px; }
+.collapsed .collapse svg { transform: rotate(180deg); }
+
+h1 { margin: 0; font-size: 1.6rem; }
 h2 { margin: 24px 0 8px; font-size: 1rem; }
 
 button, input, select {
@@ -107,18 +128,44 @@ pre {
 .results small { display: block; color: var(--muted); }
 .elevation { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-.swatch {
-  display: inline-block;
-  flex: none;
-  width: 12px;
-  height: 12px;
-  border: 1.5px solid #fff;
-  border-radius: 50%;
-}
-.categories .swatch { margin-right: 8px; vertical-align: -1px; }
+.category-icon { flex: none; width: 26px; height: 26px; }
+.categories button { display: flex; align-items: center; gap: 8px; }
 
-.modes { display: flex; gap: 8px; margin-top: 16px; }
-.modes button { flex: 1; }
+/* Tlačidlo má rozmery a vzhľad ako priblíženie z MapLibre nad ním. */
+.map-controls { position: relative; margin-top: 0; }
+.map-controls summary {
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 0 0 2px rgb(0 0 0 / 10%);
+  list-style: none;
+}
+.map-controls summary::-webkit-details-marker { display: none; }
+.map-controls summary:hover { background: #f2f2f2; }
+.map-controls summary svg { width: 20px; height: 20px; fill: #333; }
+.map-controls fieldset {
+  position: absolute;
+  top: 0;
+  right: 39px;
+  display: grid;
+  gap: 4px;
+  width: max-content;
+  max-height: calc(100dvh - 130px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 system-ui, sans-serif;
+}
+.map-controls legend { float: left; padding: 0; color: var(--muted); }
+.map-controls label { display: flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; }
+.map-controls input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 
 footer { margin-top: 24px; color: var(--muted); font-size: 0.8rem; }
 a { color: inherit; }
@@ -132,4 +179,10 @@ a { color: inherit; }
   }
   /* Panel zakrýva spodok mapy, povinné atribúcie musia ostať viditeľné. */
   .map .maplibregl-ctrl-bottom-right { bottom: 50dvh; }
+  .panel.collapsed { top: auto; bottom: 0; }
+  .map-controls fieldset { max-height: calc(50dvh - 120px); }
+  #app:has(.panel.collapsed) .map-controls fieldset { max-height: calc(100dvh - 200px); }
+  #app:has(.panel.collapsed) .maplibregl-ctrl-bottom-right { bottom: 72px; }
+  .collapse svg { transform: rotate(-90deg); }
+  .collapsed .collapse svg { transform: rotate(90deg); }
 }
