@@ -37,12 +37,13 @@ export async function openPoiDatabase(): Promise<PoiDatabase> {
   await connection.query('LOAD parquet');
   await connection.query(`CREATE VIEW poi AS SELECT * FROM 'poi.parquet'`);
 
-  const named = await connection.query('SELECT name, lon, lat FROM poi WHERE name IS NOT NULL');
-  const points = named.toArray().map((row) => row.toJSON() as Pick<Poi, 'lon' | 'lat'> & { name: string });
+  const named = await connection.query('SELECT name, category, lon, lat FROM poi WHERE name IS NOT NULL');
+  const points = named.toArray().map((row) => row.toJSON() as Pick<Poi, 'category' | 'lon' | 'lat'> & { name: string });
   const names = [...new Set(points.map((point) => point.name))];
   const places: Place[] = [
     ...(await settlements.json() as Omit<Place, 'settlement'>[]).map((place) => ({ ...place, settlement: true })),
-    ...points.map((point) => ({ ...point, settlement: false })),
+    ...points.map(({ name, category, lon, lat }) =>
+      ({ name, lon, lat, settlement: false, guidepost: category === 'guidepost' })),
   ];
 
   const runQuery: RunQuery = async ({ sql, params }) => {

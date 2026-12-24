@@ -1,10 +1,14 @@
 import type { Layer } from '@deck.gl/core';
 import { IconLayer, TextLayer } from '@deck.gl/layers';
+import { hasGuidepostBadge } from './cluster';
 import type { Marker } from './cluster';
 import { TERRAIN_EXAGGERATION } from './config';
 import { ICON_SIZE, MARKER_URLS, SELECTED_MARKER_URLS } from './icons';
 
 const COUNT_FONT_SIZE = 11;
+/** Veľkosť štítka smerovníka oproti ikone bodu a jeho posun k pravému hornému okraju. */
+const BADGE_SCALE = 0.6;
+const BADGE_SHIFT = 0.42;
 
 const position = ({ anchor }: Marker): [number, number, number] =>
   [anchor.lon, anchor.lat, anchor.ele_m * TERRAIN_EXAGGERATION];
@@ -28,6 +32,19 @@ export function createResultLayers(markers: Marker[], size: number, selectedSize
         height: ICON_SIZE,
       }),
       getSize: (marker) => (marker.selected ? selectedSize : size),
+      parameters,
+    }),
+    new IconLayer<Marker>({
+      id: 'result-guideposts',
+      data: markers.filter(hasGuidepostBadge),
+      sizeUnits: 'pixels',
+      getPosition: position,
+      getPixelOffset: ({ offset: [x, y], selected }) => {
+        const shift = (selected ? selectedSize : size) * BADGE_SHIFT;
+        return [x + shift, y - shift];
+      },
+      getIcon: () => ({ url: MARKER_URLS.guidepost, width: ICON_SIZE, height: ICON_SIZE }),
+      getSize: ({ selected }) => (selected ? selectedSize : size) * BADGE_SCALE,
       parameters,
     }),
     new TextLayer<Marker>({

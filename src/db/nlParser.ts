@@ -12,9 +12,10 @@ export const NEAR_POINT_M = 2000;
 const NUM = String.raw`(\d{1,3}(?:[ .]\d{3})+(?!\d)|\d+(?:[.,]\d+)?)`;
 const UNIT = String.raw`(?: ?(km|kilomet\w*|m|metr\w*)\b\.?)?(?: ?(?:n\. ?m\.|nad morom|nadmorsk\w* vysk\w*))?`;
 const DIST = String.raw`${NUM} ?(km|kilomet\w*|m|metr\w*)\b`;
-const WATER = String.raw`(?:najblizs\w+ )?(?:vod(?:a|y|e|u|ou)|pramen\w*|studnick\w*)\b`;
+const WATER = String.raw`(?:pitn\w+ )?(?:najblizs\w+ )?(?:pitn\w+ )?(?:vod(?:a|y|e|u|ou)|pramen\w*|studnick\w*)\b`;
 const MAX = String.raw`(?:do|max\.?|maximalne|najviac|menej (?:ako|nez)|blizsie (?:ako|nez)|nie dalej (?:ako|nez)|v okruhu)`;
 const FARTHER = String.raw`(?:(?<!nie )dalej (?:ako|nez)|viac (?:ako|nez)|nad|aspon|minimalne|najmenej)`;
+const DRINKING = String.raw`pitn\w+`;
 const HUT = String.raw`chat(?:a|y|e|u|ou|am|ach|ami)?\b`;
 const SHELTER = String.raw`utuln\w*`;
 
@@ -25,6 +26,7 @@ const CATEGORY_WORDS: [RegExp, Category][] = [
   [/\b(?:sed(?:lo|la|le|lu|lom|iel|lach|lam|lami)|priesmyk\w*)\b/g, 'saddle'],
   [/\b(?:pramen\w*|studnick\w*)\b/g, 'spring'],
   [/\b(?:parkovis\w*|parking\w*)\b/g, 'parking'],
+  [/\b(?:smerovnik\w*|rozcestnik\w*|razcest\w*)\b/g, 'guidepost'],
 ];
 
 const ANY_CATEGORY = CATEGORY_WORDS.map(([pattern]) => pattern.source).join('|');
@@ -71,6 +73,8 @@ export function indexNames(names: string[]): NameIndex {
 const NO_NAMES = indexNames([]);
 /** Kratšie začiatky slov by sa zhodovali takmer s čímkoľvek. */
 const MIN_NAME_LENGTH = 3;
+/** Druh miesta pred jeho názvom: „pri rázcestí Podsuchá“, „pri vrchole Chleb“. */
+const PLACE_KIND = /^(?:razcest|smerovnik|rozcestnik|vrchol)\w* /;
 /** Predložky označujú vzťah k miestu, ten nepodporujeme. */
 const PREPOSITIONS = new Set('pri pod nad pred medzi okolo blizko vedla nedaleko'.split(' '));
 
@@ -107,7 +111,7 @@ export function indexPlaces(places: Place[]): IndexedPlace[] {
     .map((place) => ({ ...place, patterns: place.words.map(inflected) }));
 }
 
-/** Nájde miesto podľa celého názvu. Presný tvar má prednosť pred skloňovaným, obec pred bodom. */
+/** Nájde miesto podľa celého názvu. Presný tvar má prednosť pred skloňovaným, obec pred bodom, bod pred smerovníkom. */
 export function findPlace(text: string, places: IndexedPlace[]): Near | undefined {
   const words = wordsOf(text);
   let found = places.filter(({ patterns }) =>
@@ -117,6 +121,7 @@ export function findPlace(text: string, places: IndexedPlace[]): Near | undefine
   };
   prefer((place) => place.words.join(' ') === words.join(' '));
   prefer((place) => place.settlement);
+  prefer((place) => !place.guidepost);
   if (!found.length) return undefined;
   return {
     name: [...new Set(found.map((place) => place.name))].join(' / '),
@@ -160,6 +165,10 @@ export function parseQuery(
   };
 
   // Vylúčiť sa dá len územie. Ostatné vylúčenia nepodporujeme, nesmú sa zmeniť na opak.
+  take(String.raw`(?:okrem|bez|nie) (?:sukromn\w+|nepristupn\w+)|verejn\w+|pristupn\w+`, () => {
+    filter.publicOnly = true;
+  });
+  take(`${NOT} ${DRINKING} (?:vod\\w*|pramen\\w*|studnick\\w*)`, reject);
   const excluded = new Set<Region>();
   const exclusions: RegExpMatchArray[] = [];
   for (const [pattern, found] of REGION_NAMES) {
@@ -170,11 +179,16 @@ export function parseQuery(
   }
   take(String.raw`${NOT} (?!dalej (?:ako|nez))(?:${NUM}(?: ?(?:km|kilomet\w*|m|metr\w*)\b)?|[a-z]+)`, reject);
 
+  if (new RegExp(String.raw`\b${DRINKING}`).test(rest)) filter.drinkingOnly = true;
+  // „Pramene s pitnou vodou“ sú pramene, nie okolie prameňa.
+  take(String.raw`(?:pramen\w*|studnick\w*) (?:s|so) ${DRINKING} vod\w+`, () => addCategory('spring'));
+
   // Okolie miesta: „pri Martine“, „do 5 km od Martina“. Názov môže mať viac slov, skúša sa od najdlhšieho.
   const nearPlace = new RegExp(String.raw`\b(?:(${FARTHER}) |${MAX} )?(?:${DIST} (?:od|k|ku)`
     + String.raw`|(?:pri|blizko|vedla|nedaleko|okolo|(?:v )?okoli)(?: od| k| ku)?) `, 'g');
   for (const match of [...rest.matchAll(nearPlace)]) {
-    const from = match.index + match[0].length;
+    let from = match.index + match[0].length;
+    from += PLACE_KIND.exec(rest.slice(from))?.[0].length ?? 0;
     const words = [...(/^[\p{L}\d]+(?:[ .'’-]+[\p{L}\d]+){0,5}/u.exec(rest.slice(from))?.[0] ?? '').matchAll(/[\p{L}\d]+/gu)];
     for (let count = words.length; count > 0; count--) {
       const last = words[count - 1];
@@ -203,7 +217,7 @@ export function parseQuery(
   take(String.raw`(?:${MAX} )?${DIST} (?:od|k|ku) ${WATER}`, (m) => setWater(toNumber(m[1], m[2])));
   take(String.raw`(?:(?:s|so|od) ${WATER}|vod(?:a|y|u|ou)) ${MAX} ${DIST}`, (m) => setWater(toNumber(m[1], m[2])));
   take(String.raw`(?:${MAX} )?${DIST} (?:od|k|ku) (?!\d)[a-z]+`, reject);
-  take(String.raw`pramen\w* (?:pri|blizko|vedla|nedaleko) (?:(${HUT})|${SHELTER})`, (m) => {
+  take(String.raw`(?:pramen\w*|${DRINKING} vod\w+) (?:pri|blizko|vedla|nedaleko) (?:(${HUT})|${SHELTER})`, (m) => {
     if (m[1]) addCategory('hut');
     addCategory('wilderness_hut');
     setWater(NEAR_WATER_M);
@@ -235,7 +249,7 @@ export function parseQuery(
   });
   // Samotné číslo je počet, len ak za ním ide kategória alebo „naj…“. Inak ho priznáme ako nepochopené.
   const count = String.raw`(\d+)\b(?! ?(?:km|kilomet\w*|m|metr\w*)\b)(?![.,]\d)`;
-  take(String.raw`(?:top|prv\w+|najviac) ?${count}|${count}(?= (?:horsk\w+ |turistick\w+ )?(?:\||naj|${ANY_CATEGORY}))`, (m) => {
+  take(String.raw`(?:top|prv\w+|najviac) ?${count}|${count}(?= (?:horsk\w+ |turistick\w+ |${DRINKING} )?(?:\||naj|${ANY_CATEGORY}))`, (m) => {
     const limit = Number(m[1] ?? m[2]);
     if (limit > 0 && filter.limit === undefined) filter.limit = limit;
     else reject(m);
@@ -262,7 +276,13 @@ export function parseQuery(
   }
 
   // 5. Kategórie a zvyšné slová.
+  take(String.raw`${DRINKING} vod\w+`, () => addCategory('spring'));
+  take(DRINKING, () => {});
   for (const [pattern, category] of CATEGORY_WORDS) take(pattern, () => addCategory(category));
+  if (!filter.categories.length) {
+    if (filter.publicOnly) filter.categories.push('hut', 'wilderness_hut');
+    else if (filter.drinkingOnly && filter.maxWaterM === undefined) filter.categories.push('spring');
+  }
   const isName = (word?: string) => word !== undefined && word.length >= MIN_NAME_LENGTH
     && !FILLER.has(word) && !PREPOSITIONS.has(word) && names.words.some((name) => name.startsWith(word));
   const left = [...rest.matchAll(/[\p{L}\d]+/gu)];
@@ -304,7 +324,8 @@ export function compileFilterToSql(filter: PoiFilter): CompiledQuery {
     return '?';
   };
 
-  let columns = 'id, name, category, region, lon, lat, ele_m, has_ele, dist_water_m';
+  let columns = 'id, name, category, region, lon, lat, ele_m, has_ele, dist_water_m,\n  dist_drinking_m, access, drinking_water, has_guidepost, host_id';
+  const waterColumn = filter.drinkingOnly ? 'dist_drinking_m' : 'dist_water_m';
   if (filter.near) {
     // Vzdušná vzdialenosť na guli (haversine), pri viacerých bodoch platí najbližší.
     const distances = filter.near.points.map(([lon, lat]) => {
@@ -316,17 +337,25 @@ export function compileFilterToSql(filter: PoiFilter): CompiledQuery {
     where.push(`dist_place_m <= ${bind(filter.near.maxM)}`);
   }
   if (filter.categories.length) where.push(`category IN (${filter.categories.map(bind).join(', ')})`);
+  // Smerovníkov je veľa, bez zvolenej kategórie sa nájdu len podľa názvu.
+  else if (!filter.name) where.push("category <> 'guidepost'");
+  if (filter.publicOnly) where.push("coalesce(access, 'yes') = 'yes'");
+  if (filter.drinkingOnly) where.push("(category <> 'spring' OR drinking_water = 'yes')");
   if (filter.regions.length) where.push(`region IN (${filter.regions.map(bind).join(', ')})`);
   for (const word of wordsOf(filter.name ?? '')) {
     where.push(`regexp_matches(strip_accents(lower(name)), ${bind(`\\b${word}`)})`);
   }
   if (filter.minEle) where.push(`ele_m ${filter.minEle.inclusive ? '>=' : '>'} ${bind(filter.minEle.value)}`);
   if (filter.maxEle) where.push(`ele_m ${filter.maxEle.inclusive ? '<=' : '<'} ${bind(filter.maxEle.value)}`);
-  if (filter.maxWaterM !== undefined) where.push(`dist_water_m <= ${bind(filter.maxWaterM)}`);
+  if (filter.maxWaterM !== undefined) where.push(`${waterColumn} <= ${bind(filter.maxWaterM)}`);
 
-  let sql = `SELECT ${columns}\nFROM poi`;
+  let sql = `WITH found AS (\nSELECT ${columns}\nFROM poi`;
   if (where.length) sql += `\nWHERE ${where.join('\n  AND ')}`;
-  sql += `\nORDER BY ${ORDER_BY[filter.sort]}, id`;
+  // Smerovník pri nájdenom vrchole či chate sa neopakuje, bod má namiesto neho štítok.
+  sql += '\n)\nSELECT * EXCLUDE (host_id),\n  (SELECT string_agg(g.name, \' · \' ORDER BY g.name <> found.name, g.name) FROM poi g WHERE g.host_id = found.id) AS guidepost_names\nFROM found\nWHERE host_id IS NULL OR host_id NOT IN (SELECT id FROM found)';
+  // Pri hľadaní podľa názvu ide vrchol či chata pred rovnomenným smerovníkom.
+  const guidepostsLast = filter.name && !filter.categories.length ? "category = 'guidepost', " : '';
+  sql += `\nORDER BY ${guidepostsLast}${ORDER_BY[filter.sort].replace('dist_water_m', waterColumn)}, id`;
   if (filter.limit !== undefined) sql += `\nLIMIT ${bind(filter.limit)}`;
 
   let next = 0;

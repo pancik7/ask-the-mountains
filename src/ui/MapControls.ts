@@ -6,6 +6,7 @@ import type { LayerGroup, ThemeId } from '../map/themes';
 
 const LAYER_LABELS: Record<LayerGroup, string> = {
   trails: 'Turistické trasy',
+  guideposts: 'Smerovníky',
   landcover: 'Krajinná pokrývka',
   relief: 'Farby podľa výšky',
   buildings: 'Budovy a zástavba',

@@ -15,7 +15,24 @@ const CATEGORY_LABELS: Record<Category, { many: string; one: string; unnamed: st
   wilderness_hut: { many: 'Útulne', one: 'Útulňa', unnamed: 'Útulňa bez názvu' },
   spring: { many: 'Pramene', one: 'Prameň', unnamed: 'Prameň bez názvu' },
   parking: { many: 'Parkoviská', one: 'Parkovisko', unnamed: 'Parkovisko bez názvu' },
+  guidepost: { many: 'Smerovníky', one: 'Smerovník', unnamed: 'Smerovník bez názvu' },
 };
+
+/** Prístup a pitnosť z OSM. Chýbajúci údaj sa priznáva, neznamená „áno“. */
+const ACCESS_LABELS = { yes: 'verejná', permit: 'len na povolenie', private: 'súkromná', no: 'neprístupná' };
+const DRINKING_LABELS = { yes: 'pitný podľa OSM', conditional: 'pitný s podmienkou', no: 'nepitný' };
+
+function poiNotice(poi: Poi): { text: string; warn: boolean } | undefined {
+  if (poi.category === 'hut' || poi.category === 'wilderness_hut') {
+    const { access } = poi;
+    return { text: access ? ACCESS_LABELS[access] : 'prístup neuvedený', warn: access === 'private' || access === 'no' };
+  }
+  if (poi.category === 'spring') {
+    const { drinking_water: drinking } = poi;
+    return { text: drinking ? DRINKING_LABELS[drinking] : 'pitnosť neuvedená', warn: drinking === 'no' };
+  }
+  return undefined;
+}
 
 const REGION_LABELS: Record<Region, string> = {
   'Mala Fatra': 'Malá Fatra',
@@ -63,7 +80,7 @@ const poiElevation = (poi: Poi) => `${poi.has_ele ? '' : '~'}${meters.format(poi
 export function describePois(pois: Poi[]): string {
   const [poi] = pois;
   if (pois.length > 1) return `${CATEGORY_LABELS[poi.category].many}: ${pois.length}\nKlikni a priblíž`;
-  return `${poiName(poi)}\n${CATEGORY_LABELS[poi.category].one} · ${poiElevation(poi)}`;
+  return `${poiName(poi)}\n${CATEGORY_LABELS[poi.category].one} · ${poiElevation(poi)}${poi.guidepost_names ? `\nSmerovník: ${poi.guidepost_names}` : ''}`;
 }
 
 /** Rovnaká ikona ako na mape. Názov kategórie je vždy vedľa nej, preto je alt prázdny. */
@@ -291,7 +308,12 @@ export class ControlsPanel {
   private resultRow(poi: Poi): HTMLLIElement {
     // Kategóriu ukazuje ikona, bod bez názvu ju má v názve.
     const details = [REGION_LABELS[poi.region]];
-    if (poi.category !== 'spring') details.push(`prameň ${meters.format(poi.dist_water_m)} m`);
+    if (poi.category !== 'spring') {
+      details.push(this.filter?.drinkingOnly
+        ? `pitný prameň ${meters.format(poi.dist_drinking_m)} m`
+        : `prameň ${meters.format(poi.dist_water_m)} m`);
+    }
+    const notice = poiNotice(poi);
     if (poi.dist_place_m !== undefined && this.filter?.near) {
       details.push(`${this.filter.near.name} ${distance(poi.dist_place_m)}`);
     }
@@ -305,8 +327,13 @@ export class ControlsPanel {
       el('span', { className: 'result-text' },
         el('span', { className: 'result-title' }, el('strong', { textContent: poiName(poi) }), elevation),
         // Riadok sa láme len medzi údajmi, nie vnútri nich.
-        el('small', {}, ...details.flatMap((text, i) =>
-          [el('span', { textContent: i < details.length - 1 ? `${text} ·` : text }), ' ']))));
+        el('small', {},
+          ...(notice ? [el('span', { className: notice.warn ? 'warn' : '', textContent: `${notice.text} ·` }), ' '] : []),
+          ...details.flatMap((text, i) =>
+            [el('span', { textContent: i < details.length - 1 ? `${text} ·` : text }), ' '])),
+        ...(poi.guidepost_names ? [el('small', { className: 'result-guidepost' },
+          el('img', { className: 'category-icon', src: MARKER_URLS.guidepost, alt: CATEGORY_LABELS.guidepost.one }),
+          poi.guidepost_names)] : [])));
     button.setAttribute('aria-pressed', 'false');
     button.addEventListener('click', () => this.handlers.onSelect(poi));
     const row = el('li', {}, button);
@@ -333,7 +360,7 @@ export class ControlsPanel {
   /** Štítky len tých podmienok, ktoré platia. Kliknutie podmienku zruší. */
   private renderActiveFilters(filter: PoiFilter): void {
     const chips: [text: string, without: Partial<PoiFilter>][] = [];
-    const { name, near, minEle, maxEle, maxWaterM, limit, sort } = filter;
+    const { name, near, minEle, maxEle, maxWaterM, drinkingOnly, publicOnly, limit, sort } = filter;
     if (name) chips.push([`názov: ${name}`, { name: undefined }]);
     if (near) chips.push([`${near.name} do ${distance(near.maxM)}`, { near: undefined }]);
     for (const region of filter.regions) {
@@ -342,6 +369,8 @@ export class ControlsPanel {
     if (minEle) chips.push([`${minEle.inclusive ? 'od' : 'nad'} ${meters.format(minEle.value)} m`, { minEle: undefined }]);
     if (maxEle) chips.push([`${maxEle.inclusive ? 'do' : 'pod'} ${meters.format(maxEle.value)} m`, { maxEle: undefined }]);
     if (maxWaterM !== undefined) chips.push([`prameň do ${distance(maxWaterM)}`, { maxWaterM: undefined }]);
+    if (drinkingOnly) chips.push(['pitná voda', { drinkingOnly: undefined }]);
+    if (publicOnly) chips.push(['verejné', { publicOnly: undefined }]);
     if (limit !== undefined) chips.push([`najviac ${limit}`, { limit: undefined }]);
     if (sort !== DEFAULT_SORT) chips.push([SORT_LABELS[sort], { sort: DEFAULT_SORT }]);
     this.activeFilters.replaceChildren(...chips.map(([text, without]) => {
@@ -369,9 +398,14 @@ export class ControlsPanel {
         (value) => change({ minEle: bound(value, filter.minEle) })),
       this.numberTag(`Výška ${filter.maxEle?.inclusive === false ? 'pod' : 'do'} (m)`, filter.maxEle?.value,
         (value) => change({ maxEle: bound(value, filter.maxEle) })),
-      this.numberTag('Od prameňa do (m)', filter.maxWaterM, (value) => change({ maxWaterM: value })),
+      this.numberTag(filter.drinkingOnly ? 'Od pitného prameňa do (m)' : 'Od prameňa do (m)', filter.maxWaterM, (value) => change({ maxWaterM: value })),
       this.numberTag('Najviac výsledkov', filter.limit, (value) => change({ limit: value }), 1),
       this.selectTag('Radenie', SORT_LABELS, filter.sort, (sort) => change({ sort })),
+      // Bez zvolenej kategórie by prepínač ukázal aj body, ktorých sa netýka.
+      this.checkTag('Len verejné chaty a útulne', filter.publicOnly, (publicOnly) =>
+        change({ publicOnly, categories: filter.categories.length ? filter.categories : ['hut', 'wilderness_hut'] })),
+      this.checkTag('Len pitné pramene', filter.drinkingOnly, (drinkingOnly) =>
+        change({ drinkingOnly, categories: filter.categories.length ? filter.categories : ['spring'] })),
     );
   }
 
@@ -414,6 +448,12 @@ export class ControlsPanel {
       if (input.reportValidity()) onChange(input.value === '' ? undefined : input.valueAsNumber);
     });
     return el('label', { className: value === undefined ? 'tag' : 'tag active' }, label, input);
+  }
+
+  private checkTag(label: string, checked: boolean | undefined, onChange: (value?: true) => void): HTMLElement {
+    const input = el('input', { type: 'checkbox', checked: checked ?? false });
+    input.addEventListener('change', () => onChange(input.checked || undefined));
+    return el('label', { className: 'tag check' }, input, label);
   }
 
   private selectTag<T extends string>(

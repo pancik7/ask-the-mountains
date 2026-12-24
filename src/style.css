@@ -124,14 +124,13 @@ button:disabled { opacity: 0.5; cursor: default; }
 .active-filters { display: contents; }
 
 .categories { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.categories button { display: flex; align-items: center; gap: 6px; padding: 6px; font-size: 0.875rem; }
+.categories button { display: flex; align-items: center; gap: 5px; padding: 6px 5px; font-size: 0.8125rem; }
 .categories .category-icon { width: 20px; height: 20px; }
 /* Jemný podklad, aby plnú farbu malo len hlavné tlačidlo a ikony ostali čitateľné. */
 .categories button[aria-pressed='true'] {
   border-color: var(--accent);
   background: var(--tint);
   box-shadow: inset 0 0 0 1px var(--accent);
-  font-weight: 600;
 }
 
 .tags {
@@ -143,6 +142,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .tag.wide { grid-column: 1 / -1; }
 .tag { display: grid; gap: 4px; color: var(--muted); font-size: 0.875rem; }
 .tag input, .tag select { width: 100%; color: var(--text); font-size: 1rem; }
+.tag.check { display: flex; grid-column: 1 / -1; align-items: center; gap: 8px; color: var(--text); cursor: pointer; }
+.tag.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .tag.active input { border-color: var(--accent); }
 
 .unknown { margin: 8px 0; color: var(--accent); font-size: 0.875rem; }
@@ -184,9 +185,12 @@ summary { cursor: pointer; }
 .result-title { display: flex; justify-content: space-between; gap: 10px; }
 .results small { display: block; color: var(--muted); }
 .results small span { white-space: nowrap; }
+.results .result-guidepost { display: flex; align-items: center; gap: 5px; margin-top: 2px; overflow-wrap: anywhere; }
+.results small .warn { color: #b3261e; font-weight: 600; }
 .elevation { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .category-icon { flex: none; width: 26px; height: 26px; }
+.result-guidepost .category-icon { width: 16px; height: 16px; }
 
 /* Tlačidlo má rozmery a vzhľad ako priblíženie z MapLibre nad ním. */
 .map-controls { position: relative; margin-top: 0; }

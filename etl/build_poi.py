@@ -5,10 +5,12 @@ Použitie:
 """
 
 import argparse
+import json
 import math
 import os
 import re
 import sys
+import unicodedata
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,6 +25,7 @@ from check_osm import collect, is_closed, parse_bbox, read
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = ROOT / "public" / "data" / "sk_fatra_poi.parquet"
+DEFAULT_GUIDEPOSTS = ROOT / "public" / "data" / "sk_fatra_guideposts.geojson"
 
 # Pri objekte s viacerými tagmi platí prvá zhoda.
 CATEGORIES = {
@@ -33,12 +36,21 @@ CATEGORIES = {
     ("mountain_pass", "yes"): "saddle",
     ("natural", "spring"): "spring",
     ("amenity", "parking"): "parking",
+    ("information", "guidepost"): "guidepost",
 }
 
 # Geomorfologické celky, OSM relácie.
 REGIONS = {1934497: "Mala Fatra", 1934534: "Velka Fatra", 1934533: "Turiec"}
 
 HUT_MERGE_M = 50
+GUIDEPOST_MERGE_M = 100
+# Smerovník pri takomto bode sa na mape ukáže len ako štítok na jeho ikone.
+GUIDEPOST_HOST_M = 50
+GUIDEPOST_SAME_NAME_M = 150
+GUIDEPOST_HOSTS = {"peak", "saddle", "hut", "wilderness_hut"}
+# Iné hodnoty sa neprenášajú, v appke znamenajú „neuvedené“.
+ACCESS_VALUES = ("yes", "permit", "private", "no")
+DRINKING_VALUES = ("yes", "conditional", "no")
 PARKING_TRAIL_M = 200
 PARKING_EXCLUDED_ACCESS = {"private", "customers", "permit", "residents", "bus"}
 PARKING_EXCLUDED_TYPES = {"street_side", "lane", "underground", "carports"}
@@ -104,6 +116,60 @@ def merge_huts(pois, lat0):
             else:
                 kept.append(poi)
     return [poi for poi in pois if poi["id"] not in dropped]
+
+
+def keep_guideposts(pois, lat0):
+    """Nechá pešie smerovníky s názvom, rovnomenné do 100 m od seba len raz."""
+    kept = []
+    seen = defaultdict(list)
+    for poi in pois:
+        if poi["category"] == "guidepost":
+            tags = poi["tags"]
+            name = tags.get("name", "").strip()
+            if not name or not (tags.get("hiking") == "yes" or "KST" in tags.get("operator", "")):
+                continue
+            here = to_plane(poi["lon"], poi["lat"], lat0)
+            if any(math.dist(here, other) <= GUIDEPOST_MERGE_M for other in seen[name]):
+                continue
+            seen[name].append(here)
+        kept.append(poi)
+    return kept
+
+
+def fold_name(name):
+    """Názov bez diakritiky a veľkých písmen, na porovnanie."""
+    decomposed = unicodedata.normalize("NFD", name.strip().lower())
+    return "".join(char for char in decomposed if not unicodedata.combining(char))
+
+
+def attach_guideposts(pois, lat0):
+    """Každému smerovníku nájde najbližší vrchol, sedlo, chatu alebo útulňu do GUIDEPOST_HOST_M, inak rovnomennú do GUIDEPOST_SAME_NAME_M."""
+    hosts = [(poi, to_plane(poi["lon"], poi["lat"], lat0)) for poi in pois if poi["category"] in GUIDEPOST_HOSTS]
+    marked = set()
+    for poi in pois:
+        poi["host_id"] = None
+        if poi["category"] != "guidepost":
+            continue
+        here = to_plane(poi["lon"], poi["lat"], lat0)
+        name = fold_name(poi["tags"]["name"])
+        near = []
+        for host, there in hosts:
+            distance = math.dist(here, there)
+            same_name = fold_name(host["tags"].get("name", "")) == name
+            if distance <= (GUIDEPOST_SAME_NAME_M if same_name else GUIDEPOST_HOST_M):
+                near.append((distance > GUIDEPOST_HOST_M, distance, host["id"]))
+        if near:
+            poi["host_id"] = min(near)[2]
+            marked.add(poi["host_id"])
+    for poi in pois:
+        poi["has_guidepost"] = poi["id"] in marked
+    print(f"Smerovníky pri inom bode: {sum(p['host_id'] is not None for p in pois)}, označené body: {len(marked)}")
+
+
+def known_value(poi, key, categories, values):
+    """Hodnota tagu len pre dané kategórie a len zo známych hodnôt."""
+    value = poi["tags"].get(key)
+    return value if poi["category"] in categories and value in values else None
 
 
 def load_lines(pbf):
@@ -266,25 +332,36 @@ def build_table(con, pois, springs):
         "lat": ("DOUBLE", [p["lat"] for p in pois]),
         "ele_m": ("DOUBLE", [p["ele_m"] for p in pois]),
         "has_ele": ("BOOLEAN", [p["has_ele"] for p in pois]),
+        "access": ("VARCHAR", [
+            known_value(p, "access", ("hut", "wilderness_hut"), ACCESS_VALUES) for p in pois]),
+        "drinking_water": ("VARCHAR", [
+            known_value(p, "drinking_water", ("spring",), DRINKING_VALUES) for p in pois]),
+        "host_id": ("VARCHAR", [p["host_id"] for p in pois]),
+        "has_guidepost": ("BOOLEAN", [p["has_guidepost"] for p in pois]),
     }
     columns = ", ".join(f"unnest(?::{kind}[]) AS {name}" for name, (kind, _) in rows.items())
     con.execute(f"CREATE TABLE raw AS SELECT {columns}", [values for _, values in rows.values()])
     con.execute(
-        "CREATE TABLE springs AS SELECT unnest(?::DOUBLE[]) AS lon, unnest(?::DOUBLE[]) AS lat",
-        [[s["lon"] for s in springs], [s["lat"] for s in springs]],
+        "CREATE TABLE springs AS SELECT unnest(?::DOUBLE[]) AS lon, unnest(?::DOUBLE[]) AS lat,"
+        " unnest(?::BOOLEAN[]) AS drinking",
+        [[s["lon"] for s in springs], [s["lat"] for s in springs],
+         [s["tags"].get("drinking_water") == "yes" for s in springs]],
     )
     con.execute("""
         CREATE TABLE poi AS
-        WITH water AS (
-            SELECT raw.id, min(2 * 6371008.8 * asin(sqrt(
+        WITH pairs AS (
+            SELECT raw.id, s.drinking, 2 * 6371008.8 * asin(sqrt(
                 pow(sin(radians(s.lat - raw.lat) / 2), 2)
                 + cos(radians(raw.lat)) * cos(radians(s.lat))
                 * pow(sin(radians(s.lon - raw.lon) / 2), 2)
-            ))) AS dist_m
+            )) AS dist_m
             FROM raw CROSS JOIN springs s
-            GROUP BY raw.id
+        ), water AS (
+            SELECT id, min(dist_m) AS dist_m, min(dist_m) FILTER (WHERE drinking) AS drinking_m
+            FROM pairs
+            GROUP BY id
         )
-        SELECT raw.*, round(water.dist_m, 1) AS dist_water_m
+        SELECT raw.*, round(water.dist_m, 1) AS dist_water_m, round(water.drinking_m, 1) AS dist_drinking_m
         FROM raw LEFT JOIN water USING (id)
         ORDER BY region, category, id
     """)
@@ -298,7 +375,7 @@ def validate(con, bbox):
         "duplicitné id": ("SELECT count(*) <> count(DISTINCT id) FROM poi", []),
         "chýbajúca hodnota": (
             "SELECT count(*) > 0 FROM poi WHERE id IS NULL OR lon IS NULL OR lat IS NULL"
-            " OR ele_m IS NULL OR has_ele IS NULL OR dist_water_m IS NULL", []),
+            " OR ele_m IS NULL OR has_ele IS NULL OR dist_water_m IS NULL OR dist_drinking_m IS NULL", []),
         "neplatná kategória": (
             "SELECT count(*) > 0 FROM poi WHERE NOT coalesce(list_contains(?, category), false)",
             [categories]),
@@ -309,6 +386,9 @@ def validate(con, bbox):
             "SELECT count(*) > 0 FROM poi"
             " WHERE NOT (lon BETWEEN ? AND ? AND lat BETWEEN ? AND ?)",
             [bbox[0], bbox[2], bbox[1], bbox[3]]),
+        "smerovník pri neznámom bode": (
+            "SELECT count(*) > 0 FROM poi WHERE host_id IS NOT NULL"
+            " AND host_id NOT IN (SELECT id FROM poi WHERE has_guidepost)", []),
         "výška mimo rozsahu": (
             "SELECT count(*) > 0 FROM poi WHERE NOT ele_m BETWEEN ? AND ?", list(ELE_RANGE_M)),
     }
@@ -326,6 +406,21 @@ def export(con, output):
     os.replace(part, output)
 
 
+def export_guideposts(pois, output):
+    """Smerovníky pre podkladovú vrstvu mapy."""
+    features = [{
+        "type": "Feature",
+        "properties": {"name": poi["tags"]["name"].strip(), "ele": round(poi["ele_m"])},
+        "geometry": {"type": "Point", "coordinates": [round(poi["lon"], 5), round(poi["lat"], 5)]},
+    } for poi in pois if poi["category"] == "guidepost"]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    part = output.with_suffix(".part")
+    collection = {"type": "FeatureCollection", "features": features}
+    part.write_text(json.dumps(collection, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(part, output)
+    print(f"Zapísané: {output} ({len(features)} smerovníkov, {output.stat().st_size / 1024:.0f} kB)")
+
+
 def print_counts(title, pois):
     counts = Counter(poi["category"] for poi in pois)
     print(f"{title}: {len(pois)} ({', '.join(f'{k} {v}' for k, v in sorted(counts.items()))})")
@@ -340,6 +435,7 @@ def main():
     parser.add_argument("pbf", type=Path, help="cesta k .osm.pbf")
     parser.add_argument("--bbox", type=parse_bbox, required=True, metavar="W,S,E,N")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--guideposts-output", type=Path, default=DEFAULT_GUIDEPOSTS)
     args = parser.parse_args()
     if not args.pbf.is_file():
         parser.error(f"súbor neexistuje: {args.pbf}")
@@ -351,6 +447,8 @@ def main():
     print_counts("V bboxe", pois)
     pois = merge_huts(pois, lat0)
     print_counts("Po zlúčení útulní", pois)
+    pois = keep_guideposts(pois, lat0)
+    print_counts("Po výbere smerovníkov", pois)
     springs = [poi for poi in pois if poi["category"] == "spring"]
 
     borders, trails = load_lines(pbf)
@@ -364,11 +462,13 @@ def main():
     pois = [p for p in pois if p["category"] != "parking" or keep_parking(p, near_trail)]
     print_counts("Po filtri parkovísk", pois)
 
+    attach_guideposts(pois, lat0)
     add_elevation(pois)
     con = duckdb.connect()
     build_table(con, pois, springs)
     validate(con, args.bbox)
     export(con, args.output)
+    export_guideposts(pois, args.guideposts_output)
     print(f"Zapísané: {args.output} ({args.output.stat().st_size / 1024:.0f} kB)")
 
 

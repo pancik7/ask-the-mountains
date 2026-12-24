@@ -1,10 +1,11 @@
 import { LngLat, Map as MapLibreMap, NavigationControl } from 'maplibre-gl';
 import type { ExpressionSpecification, RasterDEMSourceSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import signpost from '../icons/signpost.svg?raw';
 import { LayerControl, ThemeControl } from '../ui/MapControls';
 import {
-  AREA_BOUNDS, AREA_URL, BASEMAP_STYLE_URL, DEM_ATTRIBUTION, DEM_MAX_ZOOM, DEM_TILES_URL, DEM_TILE_SIZE, PITCH,
-  TERRAIN_EXAGGERATION, TRAILS_URL,
+  AREA_BOUNDS, AREA_URL, BASEMAP_STYLE_URL, DEM_ATTRIBUTION, DEM_MAX_ZOOM, DEM_TILES_URL, DEM_TILE_SIZE, GUIDEPOSTS_URL,
+  PITCH, TERRAIN_EXAGGERATION, TRAILS_URL,
 } from './config';
 import { DEFAULT_THEME, LAYER_GROUPS, THEMES } from './themes';
 import type { LayerGroup, MapTheme } from './themes';
@@ -15,6 +16,7 @@ const BASEMAP_SOURCE = 'openmaptiles';
 /** Vrstvy každej skupiny. Názvy bez predpony „atm-“ sú z podkladu OpenFreeMap. */
 const GROUP_LAYERS: Record<LayerGroup, string[]> = {
   trails: ['atm-trails-casing', 'atm-trails'],
+  guideposts: ['atm-guideposts'],
   landcover: ['atm-landcover'],
   relief: ['atm-relief'],
   buildings: ['building', 'landuse_residential'],
@@ -37,6 +39,9 @@ function demSource(): RasterDEMSourceSpecification {
 /** Hodnota rastúca s priblížením: [zoom, hodnota, zoom, hodnota, …]. */
 const byZoom = (...stops: (number | ExpressionSpecification)[]) =>
   ['interpolate', ['linear'], ['zoom'], ...stops] as ExpressionSpecification;
+
+/** Obrázok má dvojnásobné rozlíšenie, na mape je symbol polovičný. */
+const GUIDEPOST_PX = 40;
 
 /** Úpravy podkladu, ktoré platia pre všetky štýly. */
 function prepareBasemap(map: MapLibreMap): void {
@@ -138,12 +143,46 @@ function addLayers(map: MapLibreMap): void {
   fade('atm-outside-labels');
   line('atm-border-casing', 1.5);
   line('atm-border', 0);
+
+  map.addSource('guideposts', { type: 'geojson', data: GUIDEPOSTS_URL });
+  map.addLayer({
+    id: 'atm-guideposts',
+    type: 'symbol',
+    source: 'guideposts',
+    minzoom: 13,
+    layout: {
+      'icon-allow-overlap': true,
+      'text-field': ['step', ['zoom'], '', 14, ['concat', ['get', 'name'], '\n', ['get', 'ele'], ' m']],
+      'text-font': ['Noto Sans Regular'],
+      'text-size': 11,
+      'text-anchor': 'top',
+      'text-offset': [0, 0.9],
+      'text-optional': true,
+    },
+    paint: { 'text-halo-width': 1.2 },
+  });
+}
+
+/** Nakreslí symbol smerovníka vo farbách štýlu. Obrázok sa pripraví raz, potom ho drží mapa. */
+async function guidepostImage(map: MapLibreMap, { color, halo }: MapTheme['guidepost']): Promise<string> {
+  const id = `atm-guidepost-${color}`;
+  if (map.hasImage(id)) return id;
+  const [path] = signpost.match(/<path[^>]*>/)!;
+  const image = new Image(GUIDEPOST_PX, GUIDEPOST_PX);
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${GUIDEPOST_PX}" height="${GUIDEPOST_PX}" viewBox="0 -960 960 960"`
+    + ` fill="${color}" stroke="${halo}" stroke-width="110" stroke-linejoin="round" paint-order="stroke">${path}</svg>`)}`;
+  await image.decode();
+  // Štýl sa mohol medzitým prepnúť tam a späť.
+  if (!map.hasImage(id)) map.addImage(id, image, { pixelRatio: 2 });
+  return id;
 }
 
 /** Vráti funkciu, ktorá prefarbí mapu podľa štýlu bez nového načítania. */
 function themePainter(map: MapLibreMap): (theme: MapTheme) => void {
   const basemap = map.getStyle().layers.filter((layer) => !layer.id.startsWith('atm-'));
   const original = new Map<string, unknown>();
+  let current: MapTheme | undefined;
   const paint = (id: string, name: string, value: unknown) => {
     // Podklad je cudzí štýl, vrstva v ňom môže časom zmiznúť.
     if (map.getLayer(id)) map.setPaintProperty(id, name, value);
@@ -198,6 +237,13 @@ function themePainter(map: MapLibreMap): (theme: MapTheme) => void {
     const { other, ...marked } = theme.trails;
     paint('atm-trails', 'line-color', ['match', ['get', 'c'], ...Object.entries(marked).flat(), other]);
     paint('atm-trails-casing', 'line-color', theme.trailCasing);
+
+    paint('atm-guideposts', 'text-color', theme.guidepost.color);
+    paint('atm-guideposts', 'text-halo-color', theme.guidepost.halo);
+    current = theme;
+    guidepostImage(map, theme.guidepost).then((id) => {
+      if (current === theme) map.setLayoutProperty('atm-guideposts', 'icon-image', id);
+    }, (error: unknown) => console.warn(error));
 
     const { area } = theme;
     paint('atm-border', 'line-color', area.border);

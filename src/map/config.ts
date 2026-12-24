@@ -10,6 +10,8 @@ export const DEM_ATTRIBUTION =
 
 /** Turistické trasy pripravené skriptom etl/build_trails.py. */
 export const TRAILS_URL = dataUrl('sk_fatra_trails.geojson');
+/** Smerovníky pre podklad, pripravené skriptom etl/build_poi.py. */
+export const GUIDEPOSTS_URL = dataUrl('sk_fatra_guideposts.geojson');
 /** Hranica územia a plocha mimo neho, pripravené skriptom etl/build_area.py. */
 export const AREA_URL = dataUrl('sk_fatra_area.geojson');
 
@@ -32,4 +34,5 @@ export const CATEGORY_COLORS: Record<Category, string> = {
   wilderness_hut: '#8c4a00',
   spring: '#2a78d6',
   parking: '#12b5b0',
+  guidepost: '#44545c',
 };

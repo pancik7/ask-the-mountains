@@ -29,7 +29,7 @@ Závislosti sa nainštalujú len do priečinka `.venv` v tomto repe.
 .\.venv\Scripts\python etl/build_poi.py slovakia-latest.osm.pbf --bbox 18.58,48.76,19.34,49.27
 ```
 
-Výstupom je `public/data/sk_fatra_poi.parquet`. Dlaždice výšok sa ukladajú do `.cache/`, takže sa pri ďalšom spustení nesťahujú znova.
+Výstupom je `public/data/sk_fatra_poi.parquet` a smerovníky pre podklad mapy `public/data/sk_fatra_guideposts.geojson`. Dlaždice výšok sa ukladajú do `.cache/`, takže sa pri ďalšom spustení nesťahujú znova.
 
 Turistické trasy pre mapu pripraví druhý skript, výstupom je `public/data/sk_fatra_trails.geojson`:
 

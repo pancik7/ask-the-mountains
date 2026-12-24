@@ -3,6 +3,7 @@ import landscape from '../icons/landscape.svg?raw';
 import localParking from '../icons/local_parking.svg?raw';
 import nightShelter from '../icons/night_shelter.svg?raw';
 import panoramaVertical from '../icons/panorama_vertical.svg?raw';
+import signpost from '../icons/signpost.svg?raw';
 import waterDrop from '../icons/water_drop.svg?raw';
 import { CATEGORIES } from '../types';
 import type { Category } from '../types';
@@ -16,6 +17,7 @@ const SYMBOLS: Record<Category, string> = {
   wilderness_hut: nightShelter,
   spring: waterDrop,
   parking: localParking,
+  guidepost: signpost,
 };
 
 const LIGHT = '#ffffff';

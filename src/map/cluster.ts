@@ -12,6 +12,9 @@ export interface Marker {
   selected: boolean;
 }
 
+/** Štítok smerovníka má len samostatný bod, pri skupine by nebolo jasné, ku ktorému patrí. */
+export const hasGuidepostBadge = ({ pois }: Marker): boolean => pois.length === 1 && pois[0].has_guidepost;
+
 export type ScreenPoint = [x: number, y: number];
 
 export interface ClusterOptions {
