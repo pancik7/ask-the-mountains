@@ -155,3 +155,16 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Vite
+dist/
+
+# Python (etl/)
+__pycache__/
+*.pyc
+.venv/
+
+# Surové vstupné dáta
+*.osm.pbf
+*.tif
+*.tiff
