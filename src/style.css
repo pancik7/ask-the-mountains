@@ -19,10 +19,18 @@ body {
   color: var(--text);
 }
 
+/* #app zvyšuje prioritu, štýl MapLibre inak prepíše position a mapa má nulovú výšku. */
+#app .map { position: fixed; inset: 0; }
+
 .panel {
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 24px 20px;
+  position: fixed;
+  inset: 12px auto 12px 12px;
+  width: 400px;
+  overflow-y: auto;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
 }
 
 h1 { margin: 0 0 4px; font-size: 1.6rem; }
@@ -55,7 +63,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .tags {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 .categories { grid-column: 1 / -1; }
@@ -79,19 +87,49 @@ pre {
 }
 
 .results { margin: 0; padding: 0; list-style: none; }
-.results li {
+.results li { border-top: 1px solid var(--line); }
+.results button {
   display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 0;
-  border-top: 1px solid var(--line);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  border-color: transparent;
+  background: none;
+  text-align: left;
 }
+.results button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--panel);
+  color: inherit;
+}
+.result-text { flex: 1; min-width: 0; }
+.results strong { overflow-wrap: anywhere; }
 .results small { display: block; color: var(--muted); }
 .elevation { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.swatch {
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid #fff;
+  border-radius: 50%;
+}
+.categories .swatch { margin-right: 8px; vertical-align: -1px; }
+
+.modes { display: flex; gap: 8px; margin-top: 16px; }
+.modes button { flex: 1; }
 
 footer { margin-top: 24px; color: var(--muted); font-size: 0.8rem; }
 a { color: inherit; }
 
-@media (max-width: 480px) {
-  .tags { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 700px) {
+  .panel {
+    inset: auto 0 0;
+    width: auto;
+    height: 50dvh;
+    border-radius: 10px 10px 0 0;
+  }
+  /* Panel zakrýva spodok mapy, povinné atribúcie musia ostať viditeľné. */
+  .map .maplibregl-ctrl-bottom-right { bottom: 50dvh; }
 }

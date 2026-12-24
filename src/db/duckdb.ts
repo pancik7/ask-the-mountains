@@ -1,25 +1,19 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
-import ehWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
-import mvpWorker from '@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url';
-import ehWasm from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
-import mvpWasm from '@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url';
+import workerUrl from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
+import wasmUrl from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
 import type { CompiledQuery, Poi } from '../types';
 
-const POI_URL = `${import.meta.env.BASE_URL}data/sk_fatra_poi.parquet`;
+const publicUrl = (path: string) => new URL(import.meta.env.BASE_URL + path, document.baseURI).href;
 
 export type RunQuery = (query: CompiledQuery) => Promise<Poi[]>;
 
 /** Spustí DuckDB vo workeri, načíta Parquet a vráti funkciu na dotazy nad `poi`. */
 export async function openPoiDatabase(): Promise<RunQuery> {
-  const bundle = await duckdb.selectBundle({
-    mvp: { mainModule: mvpWasm, mainWorker: mvpWorker },
-    eh: { mainModule: ehWasm, mainWorker: ehWorker },
-  });
   const [response, db] = await Promise.all([
-    fetch(POI_URL),
+    fetch(publicUrl('data/sk_fatra_poi.parquet')),
     (async () => {
-      const instance = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(bundle.mainWorker!));
-      await instance.instantiate(bundle.mainModule);
+      const instance = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(workerUrl));
+      await instance.instantiate(wasmUrl);
       return instance;
     })(),
   ]);
@@ -27,6 +21,9 @@ export async function openPoiDatabase(): Promise<RunQuery> {
 
   await db.registerFileBuffer('poi.parquet', new Uint8Array(await response.arrayBuffer()));
   const connection = await db.connect();
+  // Rozšírenie je v public/duckdb/<verzia DuckDB>/wasm_eh/, pri zmene verzie ho treba vymeniť.
+  await connection.query(`SET custom_extension_repository = '${publicUrl('duckdb').replace(/'/g, "''")}'`);
+  await connection.query('LOAD parquet');
   await connection.query(`CREATE VIEW poi AS SELECT * FROM 'poi.parquet'`);
 
   return async ({ sql, params }) => {

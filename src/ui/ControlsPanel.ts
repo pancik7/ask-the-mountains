@@ -1,5 +1,8 @@
+import { CATEGORY_COLORS } from '../map/config';
 import { CATEGORIES, REGIONS } from '../types';
-import type { Bound, Category, ParseResult, Poi, PoiFilter, Region, SortOrder } from '../types';
+import type {
+  Bound, Category, ParseResult, Poi, PoiFilter, Region, SortOrder, ViewMode,
+} from '../types';
 
 const CATEGORY_LABELS: Record<Category, { many: string; one: string; unnamed: string }> = {
   peak: { many: 'Vrcholy', one: 'Vrchol', unnamed: 'Vrchol bez názvu' },
@@ -22,6 +25,8 @@ const SORT_LABELS: Record<SortOrder, string> = {
   water_asc: 'najbližšie k prameňu',
 };
 
+const MODE_LABELS: Record<ViewMode, string> = { points: 'Body', columns: 'Stĺpce podľa výšky' };
+
 const SCENARIOS = ['Útulne nad 1 200 m', 'Vrcholy nad 1 500 m', 'Prameň pri chate'];
 const EXAMPLE = 'Ukáž mi top 10 útulní nad 1000 m do 400 m od vody vo Veľkej Fatre';
 const MAX_ROWS = 200;
@@ -33,6 +38,24 @@ export interface PanelHandlers {
   onText(text: string): void;
   /** Používateľ upravil štítky. */
   onFilter(filter: PoiFilter): void;
+  /** Používateľ vybral výsledok v zozname. */
+  onSelect(poi: Poi): void;
+  onMode(mode: ViewMode): void;
+}
+
+const poiName = (poi: Poi) => poi.name ?? CATEGORY_LABELS[poi.category].unnamed;
+// Vlnovka označuje výšku z modelu terénu, nie z OpenStreetMap.
+const poiElevation = (poi: Poi) => `${poi.has_ele ? '' : '~'}${meters.format(poi.ele_m)} m`;
+
+/** Krátky popis bodu do bubliny na mape. */
+export function describePoi(poi: Poi): string {
+  return `${poiName(poi)}\n${CATEGORY_LABELS[poi.category].one} · ${poiElevation(poi)}`;
+}
+
+function swatch(category: Category): HTMLElement {
+  const dot = el('span', { className: 'swatch' });
+  dot.style.background = CATEGORY_COLORS[category];
+  return dot;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -46,6 +69,8 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 export class ControlsPanel {
+  readonly mapElement = el('div', { className: 'map' });
+  readonly panelElement = el('main', { className: 'panel' });
   private readonly input = el('input', {
     type: 'text', id: 'question', placeholder: EXAMPLE, autocomplete: 'off',
   });
@@ -54,7 +79,9 @@ export class ControlsPanel {
   private readonly unknown = el('p', { className: 'unknown', hidden: true });
   private readonly status = el('p', { className: 'status' });
   private readonly sql = el('code');
+  private readonly mapNotice = el('p', { className: 'status error', hidden: true });
   private readonly results = el('ol', { className: 'results' });
+  private readonly rows = new Map<string, HTMLLIElement>();
 
   constructor(root: HTMLElement, private readonly handlers: PanelHandlers) {
     this.status.setAttribute('role', 'status');
@@ -78,21 +105,27 @@ export class ControlsPanel {
     }
     this.buttons.push(submit);
 
-    root.append(
-      el('main', { className: 'panel' },
-        el('h1', { textContent: 'Ask the Mountains' }),
-        el('label', { htmlFor: 'question', textContent: 'Opýtaj sa na Turiec, Malú a Veľkú Fatru' }),
-        form,
-        scenarios,
-        el('h2', { textContent: 'Takto som ti rozumel' }),
-        this.tags,
-        this.unknown,
-        el('details', {}, el('summary', { textContent: 'SQL dotaz' }), el('pre', {}, this.sql)),
-        this.status,
-        this.results,
-        this.attribution(),
-      ),
+    this.panelElement.append(
+      el('h1', { textContent: 'Ask the Mountains' }),
+      el('label', { htmlFor: 'question', textContent: 'Opýtaj sa na Turiec, Malú a Veľkú Fatru' }),
+      form,
+      scenarios,
+      el('h2', { textContent: 'Takto som ti rozumel' }),
+      this.tags,
+      this.unknown,
+      el('details', {}, el('summary', { textContent: 'SQL dotaz' }), el('pre', {}, this.sql)),
+      this.modeSwitch(),
+      this.mapNotice,
+      this.status,
+      this.results,
+      this.attribution(),
     );
+    root.append(this.mapElement, this.panelElement);
+  }
+
+  setMapNotice(text: string): void {
+    this.mapNotice.hidden = false;
+    this.mapNotice.textContent = text;
   }
 
   setReady(ready: boolean): void {
@@ -112,6 +145,7 @@ export class ControlsPanel {
   }
 
   clearResults(): void {
+    this.rows.clear();
     this.results.replaceChildren();
   }
 
@@ -123,7 +157,17 @@ export class ControlsPanel {
     } else {
       this.setStatus(`Počet výsledkov: ${pois.length}`);
     }
-    this.results.replaceChildren(...pois.slice(0, MAX_ROWS).map((poi) => this.resultRow(poi)));
+    this.clearResults();
+    this.results.append(...pois.slice(0, MAX_ROWS).map((poi) => this.resultRow(poi)));
+  }
+
+  showSelected(poi: Poi): void {
+    // Bod z mapy nemusí byť v skrátenom zozname, vtedy ho pridáme navrch.
+    if (!this.rows.has(poi.id)) this.results.prepend(this.resultRow(poi));
+    for (const [id, row] of this.rows) {
+      row.firstElementChild!.setAttribute('aria-pressed', String(id === poi.id));
+    }
+    this.rows.get(poi.id)!.scrollIntoView({ block: 'nearest' });
   }
 
   private resultRow(poi: Poi): HTMLLIElement {
@@ -133,13 +177,19 @@ export class ControlsPanel {
     const elevation = el('span', {
       className: 'elevation',
       title: poi.has_ele ? 'Výška z OpenStreetMap' : 'Výška z modelu terénu',
-      textContent: `${poi.has_ele ? '' : '~'}${meters.format(poi.ele_m)} m`,
+      textContent: poiElevation(poi),
     });
-    return el('li', {},
-      el('div', {},
-        el('strong', { textContent: poi.name ?? labels.unnamed }),
+    const button = el('button', { type: 'button' },
+      swatch(poi.category),
+      el('span', { className: 'result-text' },
+        el('strong', { textContent: poiName(poi) }),
         el('small', { textContent: details.join(' · ') })),
       elevation);
+    button.setAttribute('aria-pressed', 'false');
+    button.addEventListener('click', () => this.handlers.onSelect(poi));
+    const row = el('li', {}, button);
+    this.rows.set(poi.id, row);
+    return row;
   }
 
   private renderTags(filter: PoiFilter): void {
@@ -150,7 +200,7 @@ export class ControlsPanel {
     categories.setAttribute('aria-label', 'Kategórie');
     for (const category of CATEGORIES) {
       const active = filter.categories.includes(category);
-      const button = el('button', { type: 'button', textContent: CATEGORY_LABELS[category].many });
+      const button = el('button', { type: 'button' }, swatch(category), CATEGORY_LABELS[category].many);
       button.setAttribute('aria-pressed', String(active));
       button.addEventListener('click', () =>
         change({
@@ -211,10 +261,27 @@ export class ControlsPanel {
     return el('label', { className: 'tag' }, label, select);
   }
 
+  private modeSwitch(): HTMLElement {
+    const group = el('div', { className: 'modes' });
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Zobrazenie na mape');
+    for (const mode of Object.keys(MODE_LABELS) as ViewMode[]) {
+      const button = el('button', { type: 'button', textContent: MODE_LABELS[mode] });
+      button.setAttribute('aria-pressed', String(mode === 'points'));
+      button.addEventListener('click', () => {
+        for (const other of group.children) other.setAttribute('aria-pressed', String(other === button));
+        this.handlers.onMode(mode);
+      });
+      group.append(button);
+    }
+    return group;
+  }
+
   private attribution(): HTMLElement {
     const link = (href: string, textContent: string) => el('a', { href, textContent });
     return el('footer', {},
       'Dáta © ', link('https://www.openstreetmap.org/copyright', 'prispievatelia OpenStreetMap'),
-      ' · Výšky ', link('https://mapterhorn.com/attribution', 'Mapterhorn'), ', DMR 5.0 © ÚGKK SR');
+      ' · Výšky ', link('https://mapterhorn.com/attribution', 'Mapterhorn'), ', DMR 5.0 © ÚGKK SR · Podklad ', link('https://openfreemap.org/', 'OpenFreeMap'),
+      ' © ', link('https://openmaptiles.org/', 'OpenMapTiles'));
   }
 }

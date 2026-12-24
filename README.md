@@ -44,9 +44,8 @@ npm run dev
 
 - `npm run build` pripraví statickú appku do `dist/`
 
-DuckDB-Wasm si podporu formátu Parquet sťahuje za behu z `extensions.duckdb.org`.
-
 ## Zdroje dát a atribúcie
 
 - Body záujmu, turistické trasy a hranice regiónov: © [prispievatelia OpenStreetMap](https://www.openstreetmap.org/copyright), licencia ODbL, export [Geofabrik](https://download.geofabrik.de/europe/slovakia.html)
 - Výšky: [Mapterhorn](https://mapterhorn.com/attribution), zdroj DMR 5.0 © ÚGKK SR, licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- Podkladová mapa: [OpenFreeMap](https://openfreemap.org/) © [OpenMapTiles](https://openmaptiles.org/), dáta © [prispievatelia OpenStreetMap](https://www.openstreetmap.org/copyright)
