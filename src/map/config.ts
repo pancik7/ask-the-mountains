@@ -22,6 +22,9 @@ function dataUrl(file: string): string {
 /** Prevýšenie terénu, rovnako sa násobí aj výška bodov. */
 export const TERRAIN_EXAGGERATION = 1.3;
 export const PITCH = 60;
+export const MAX_PITCH = 75;
+/** Kde sa začína v 2D: telefóny a tablety. Inde sa začína v 3D. */
+export const FLAT_MEDIA = '(max-width: 700px), (pointer: coarse)';
 export const SELECTED_ZOOM = 14;
 
 /** Juhozápad a severovýchod územia Turiec + Malá Fatra + Veľká Fatra. */

@@ -5,7 +5,7 @@ import type { LngLatLike, Map as MapLibreMap } from 'maplibre-gl';
 import type { Poi } from '../types';
 import { clusterMarkers, separateMarkers } from './cluster';
 import type { Marker, ScreenPoint } from './cluster';
-import { AREA_BOUNDS, PITCH, SELECTED_ZOOM, TERRAIN_EXAGGERATION } from './config';
+import { AREA_BOUNDS, FLAT_MEDIA, MAX_PITCH, PITCH, SELECTED_ZOOM, TERRAIN_EXAGGERATION } from './config';
 import { createResultLayers } from './deckLayers';
 import { createTerrainMap } from './terrainStyle';
 import type { ZoomLimits } from './terrainStyle';
@@ -54,6 +54,9 @@ interface FrameOptions {
   margins: { top: number; right: number; bottom: number; left: number };
   minZoom: number;
   maxZoom: number;
+  pitch: number;
+  /** Násobok výšky bodov, 0 v 2D. */
+  exaggeration: number;
 }
 
 const FRAME_STEPS = 12;
@@ -63,7 +66,7 @@ const FRAME_STEPS = 12;
  * preto sa pri naklonenej mape vysoko položené body dostanú za panel alebo mimo obrazovky.
  */
 export function frameCamera(pois: Poi[], start: Camera, options: FrameOptions): Camera {
-  const { width, height, padding, margins, minZoom, maxZoom } = options;
+  const { width, height, padding, margins, minZoom, maxZoom, pitch, exaggeration } = options;
   const free = {
     left: padding.left + margins.left,
     right: width - padding.right - margins.right,
@@ -77,12 +80,12 @@ export function frameCamera(pois: Poi[], start: Camera, options: FrameOptions): 
   /** Obdĺžnik bodov na obrazovke, null ak je niektorý za kamerou. */
   const boxAt = (longitude: number, latitude: number) => {
     const viewport = new WebMercatorViewport({
-      width, height, longitude, latitude, zoom, pitch: PITCH, bearing: 0, padding, position: [0, 0, elevation],
+      width, height, longitude, latitude, zoom, pitch, bearing: 0, padding, position: [0, 0, elevation],
     });
     const m = viewport.viewProjectionMatrix;
     const box = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
     for (const poi of pois) {
-      const at = [poi.lon, poi.lat, poi.ele_m * TERRAIN_EXAGGERATION];
+      const at = [poi.lon, poi.lat, poi.ele_m * exaggeration];
       const [px, py, pz] = viewport.projectPosition(at);
       if (m[3] * px + m[7] * py + m[11] * pz + m[15] <= 0) return null;
       const [x, y] = viewport.project(at);
@@ -126,10 +129,12 @@ export class MapView {
   private pois: Poi[] = [];
   private selectedId: string | undefined;
   private drawnZoom = 0;
+  /** 2D: pohľad zhora bez terénu, všetko leží v nulovej výške. */
+  private flat = matchMedia(FLAT_MEDIA).matches;
   private readonly limits: ZoomLimits = { min: 0, max: 20 };
 
   constructor(container: HTMLElement, private readonly panel: HTMLElement, handlers: MapHandlers) {
-    this.map = createTerrainMap(container, this.limits);
+    this.map = createTerrainMap(container, this.limits, this.flat, (flat) => this.setFlat(flat));
     this.overlay = new MapboxOverlay({
       interleaved: true,
       layers: [],
@@ -158,6 +163,26 @@ export class MapView {
     this.frame([]);
   }
 
+  private get pitch(): number {
+    return this.flat ? 0 : PITCH;
+  }
+
+  private get exaggeration(): number {
+    return this.flat ? 0 : TERRAIN_EXAGGERATION;
+  }
+
+  /** Zmení len sklon, stred a priblíženie ostanú. */
+  private setFlat(flat: boolean): void {
+    this.flat = flat;
+    this.draw();
+    if (!flat) this.map.setMaxPitch(MAX_PITCH);
+    // Až po narovnaní, inak by mapa skočila. V 2D sa potom nedá nakloniť.
+    this.map.once('moveend', () => {
+      if (this.flat) this.map.setMaxPitch(0);
+    });
+    this.map.easeTo({ pitch: this.pitch });
+  }
+
   show(pois: Poi[], selectedId: string | undefined): void {
     this.pois = pois;
     this.selectedId = selectedId;
@@ -179,7 +204,7 @@ export class MapView {
         selectedId: this.selectedId,
         selectedSize,
       });
-    this.overlay.setProps({ layers: createResultLayers(markers, size, selectedSize) });
+    this.overlay.setProps({ layers: createResultLayers(markers, size, selectedSize, this.exaggeration) });
   }
 
   /** Rovnaká projekcia, akou deck.gl kreslí ikony. */
@@ -198,8 +223,9 @@ export class MapView {
       position: [0, 0, this.map.getCenterElevation()],
     });
     const m = viewport.viewProjectionMatrix;
+    const { exaggeration } = this;
     return (poi) => {
-      const at = [poi.lon, poi.lat, poi.ele_m * TERRAIN_EXAGGERATION];
+      const at = [poi.lon, poi.lat, poi.ele_m * exaggeration];
       const [x, y, z] = viewport.projectPosition(at);
       const inFront = m[3] * x + m[7] * y + m[11] * z + m[15] > 0;
       if (!inFront) return null;
@@ -214,7 +240,7 @@ export class MapView {
     const bounds = pois.length ? boundsOf(pois) : new LngLatBounds(AREA_BOUNDS);
     const start = this.map.cameraForBounds(bounds, { padding: margins, maxZoom: FRAME_MAX_ZOOM });
     if (!pois.length || start?.zoom === undefined) {
-      this.map.fitBounds(bounds, { padding: margins, pitch: PITCH, maxZoom: FRAME_MAX_ZOOM });
+      this.map.fitBounds(bounds, { padding: margins, pitch: this.pitch, maxZoom: FRAME_MAX_ZOOM });
       return;
     }
     const { clientWidth: width, clientHeight: height } = this.map.getContainer();
@@ -222,8 +248,11 @@ export class MapView {
     const elevation = pois.reduce((sum, poi) => sum + poi.ele_m, 0) / pois.length;
     const camera = frameCamera(
       pois,
-      { center: bounds.getCenter().toArray(), zoom: start.zoom, elevation: elevation * TERRAIN_EXAGGERATION },
-      { width, height, padding: { top, right, bottom, left }, margins, minZoom: this.limits.min, maxZoom: FRAME_MAX_ZOOM },
+      { center: bounds.getCenter().toArray(), zoom: start.zoom, elevation: elevation * this.exaggeration },
+      {
+        width, height, padding: { top, right, bottom, left }, margins, minZoom: this.limits.min, maxZoom: FRAME_MAX_ZOOM,
+        pitch: this.pitch, exaggeration: this.exaggeration,
+      },
     );
     this.fly(camera.center, camera.zoom, elevation, 0);
   }
@@ -258,13 +287,13 @@ export class MapView {
     this.map.stop();
     // MapLibre 5.24 počas preletu nechá stred mapy v pôvodnej výške a bod by skončil mimo stredu.
     const from = this.map.getCenterElevation();
-    const to = elevation * TERRAIN_EXAGGERATION;
+    const to = elevation * this.exaggeration;
     let progress = 1;
     this.map.transformCameraUpdate = () => ({ elevation: from + (to - from) * progress });
     this.map.once('moveend', () => {
       this.map.transformCameraUpdate = null;
     });
-    this.map.flyTo({ center, zoom, bearing, pitch: PITCH, easing: (t) => (progress = easeInOut(t)) });
+    this.map.flyTo({ center, zoom, bearing, pitch: this.pitch, easing: (t) => (progress = easeInOut(t)) });
   }
 
   private panelIsBeside(): boolean {

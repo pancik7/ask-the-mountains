@@ -58,6 +58,36 @@ class PopupControl implements IControl {
   }
 }
 
+/** Tlačidlo na prepnutie medzi 2D a 3D. Ukazuje režim, do ktorého prepne. */
+export class ModeControl implements IControl {
+  private readonly element = document.createElement('div');
+
+  constructor(flat: boolean, onChange: (flat: boolean) => void) {
+    this.element.className = 'maplibregl-ctrl maplibregl-ctrl-group mode-control';
+    const button = document.createElement('button');
+    button.type = 'button';
+    const update = () => {
+      button.textContent = flat ? '3D' : '2D';
+      button.title = flat ? 'Prepnúť na 3D' : 'Prepnúť na 2D';
+    };
+    update();
+    button.addEventListener('click', () => {
+      flat = !flat;
+      update();
+      onChange(flat);
+    });
+    this.element.append(button);
+  }
+
+  onAdd(): HTMLElement {
+    return this.element;
+  }
+
+  onRemove(): void {
+    this.element.remove();
+  }
+}
+
 /** Prepínanie vrstiev mapy. */
 export class LayerControl extends PopupControl {
   private readonly inputs: Record<LayerGroup, HTMLInputElement>;

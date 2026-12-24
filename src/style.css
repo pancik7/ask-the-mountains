@@ -192,6 +192,9 @@ summary { cursor: pointer; }
 .category-icon { flex: none; width: 26px; height: 26px; }
 .result-guidepost .category-icon { width: 16px; height: 16px; }
 
+/* Farba je rovnaká ako pri ikonách ostatných tlačidiel. */
+.mode-control button { color: #333; font: 700 13px/1 system-ui, sans-serif; }
+
 /* Tlačidlo má rozmery a vzhľad ako priblíženie z MapLibre nad ním. */
 .map-controls { position: relative; margin-top: 0; }
 .map-controls summary {
@@ -214,7 +217,7 @@ summary { cursor: pointer; }
   display: grid;
   gap: 4px;
   width: max-content;
-  max-height: calc(100dvh - 130px);
+  max-height: calc(100dvh - 169px);
   overflow-y: auto;
   margin: 0;
   padding: 10px 14px;
@@ -242,8 +245,8 @@ a { color: inherit; }
   /* Panel zakrýva spodok mapy, povinné atribúcie musia ostať viditeľné. */
   .map .maplibregl-ctrl-bottom-right { bottom: 50dvh; }
   .panel.collapsed { top: auto; bottom: 0; }
-  .map-controls fieldset { max-height: calc(50dvh - 120px); }
-  #app:has(.panel.collapsed) .map-controls fieldset { max-height: calc(100dvh - 200px); }
+  .map-controls fieldset { max-height: calc(50dvh - 159px); }
+  #app:has(.panel.collapsed) .map-controls fieldset { max-height: calc(100dvh - 239px); }
   #app:has(.panel.collapsed) .maplibregl-ctrl-bottom-right { bottom: 72px; }
   /* Na mobile rozhoduje každý riadok, otázku vysvetľuje aj text v poli. */
   .panel > label { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }

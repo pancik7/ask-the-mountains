@@ -2,10 +2,10 @@ import { LngLat, Map as MapLibreMap, NavigationControl } from 'maplibre-gl';
 import type { ExpressionSpecification, RasterDEMSourceSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import signpost from '../icons/signpost.svg?raw';
-import { LayerControl, ThemeControl } from '../ui/MapControls';
+import { LayerControl, ModeControl, ThemeControl } from '../ui/MapControls';
 import {
   AREA_BOUNDS, AREA_URL, BASEMAP_STYLE_URL, DEM_ATTRIBUTION, DEM_MAX_ZOOM, DEM_TILES_URL, DEM_TILE_SIZE, GUIDEPOSTS_URL,
-  PITCH, TERRAIN_EXAGGERATION, TRAILS_URL,
+  MAX_PITCH, PITCH, TERRAIN_EXAGGERATION, TRAILS_URL,
 } from './config';
 import { DEFAULT_THEME, LAYER_GROUPS, THEMES } from './themes';
 import type { LayerGroup, MapTheme } from './themes';
@@ -74,7 +74,6 @@ function addLayers(map: MapLibreMap): void {
   // Tieňovanie má vlastný zdroj, terén si totiž vyberá iné úrovne dlaždíc.
   map.addSource('terrain', demSource());
   map.addSource('hillshade', demSource());
-  map.setTerrain({ source: 'terrain', exaggeration: TERRAIN_EXAGGERATION });
 
   const belowWater = before('water') ?? firstLabel;
   map.addLayer({
@@ -263,8 +262,10 @@ export interface ZoomLimits {
   max: number;
 }
 
-/** Vytvorí mapu s 3D terénom, turistickými trasami, výberom štýlu a prepínaním vrstiev. */
-export function createTerrainMap(container: HTMLElement, limits: ZoomLimits): MapLibreMap {
+/** Vytvorí mapu s terénom, turistickými trasami, prepínaním 2D a 3D, výberom štýlu a vrstiev. */
+export function createTerrainMap(
+  container: HTMLElement, limits: ZoomLimits, flat: boolean, onFlat: (flat: boolean) => void,
+): MapLibreMap {
   let theme = THEMES[DEFAULT_THEME];
   let visible = new Set(theme.layers);
   let applyTheme: ((next: MapTheme) => void) | undefined;
@@ -274,8 +275,8 @@ export function createTerrainMap(container: HTMLElement, limits: ZoomLimits): Ma
     container,
     style: BASEMAP_STYLE_URL,
     bounds: AREA_BOUNDS,
-    pitch: PITCH,
-    maxPitch: 75,
+    pitch: flat ? 0 : PITCH,
+    maxPitch: flat ? 0 : MAX_PITCH,
     // maxBounds by na širokej obrazovke nedovolilo vidieť celé územie, preto sa stráži len stred mapy.
     transformConstrain: (center, zoom) => {
       // Cieľ preletu je už obmedzený, zásah počas neho by pohybom trhol.
@@ -300,7 +301,18 @@ export function createTerrainMap(container: HTMLElement, limits: ZoomLimits): Ma
       if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visible.has(group) ? 'visible' : 'none');
     }
   };
+  // Bez terénu sa jeho výškové dlaždice nesťahujú.
+  const applyTerrain = () =>
+    map.setTerrain(flat ? null : { source: 'terrain', exaggeration: TERRAIN_EXAGGERATION });
   map.addControl(new NavigationControl({ visualizePitch: true }), 'top-right');
+  map.addControl(new ModeControl(flat, (next) => {
+    // Prelet ráta s výškou terénu, preto skončí ešte pred zmenou.
+    map.stop();
+    flat = next;
+    // Pred načítaním štýlu terén ešte nemá zdroj, doplní sa potom.
+    if (applyTheme) applyTerrain();
+    onFlat(flat);
+  }), 'top-right');
   const layers = new LayerControl(theme.layers, (group, on) => {
     if (on) visible.add(group);
     else visible.delete(group);
@@ -317,6 +329,7 @@ export function createTerrainMap(container: HTMLElement, limits: ZoomLimits): Ma
   map.on('style.load', () => {
     prepareBasemap(map);
     addLayers(map);
+    applyTerrain();
     applyTheme = themePainter(map);
     applyTheme(theme);
     // Prepínače sa dajú použiť skôr, než sa štýl načíta.
