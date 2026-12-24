@@ -91,3 +91,7 @@ pre {
 
 footer { margin-top: 24px; color: var(--muted); font-size: 0.8rem; }
 a { color: inherit; }
+
+@media (max-width: 480px) {
+  .tags { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
