@@ -1,4 +1,5 @@
 import chevronIcon from '../icons/chevron_left.svg?raw';
+import locationIcon from '../icons/location_searching.svg?raw';
 import { MARKER_URLS } from '../map/icons';
 import { CATEGORIES, REGIONS } from '../types';
 import type {
@@ -39,6 +40,8 @@ export interface PanelHandlers {
   onFilter(filter: PoiFilter): void;
   /** Používateľ vybral výsledok v zozname. */
   onSelect(poi: Poi): void;
+  /** Používateľ chce vidieť všetky výsledky na mape. */
+  onShowAll(): void;
 }
 
 const poiName = (poi: Poi) => poi.name ?? CATEGORY_LABELS[poi.category].unnamed;
@@ -75,8 +78,13 @@ export class ControlsPanel {
   });
   private readonly buttons: HTMLButtonElement[] = [];
   private readonly tags = el('div', { className: 'tags' });
+  private readonly categories = el('div', { className: 'categories' });
+  private filter: PoiFilter | undefined;
   private readonly unknown = el('p', { className: 'unknown', hidden: true });
   private readonly status = el('p', { className: 'status' });
+  private readonly showAll = el('button', {
+    type: 'button', className: 'show-all', innerHTML: `${locationIcon}Zamerať v mape`, hidden: true,
+  });
   private readonly sql = el('code');
   private readonly mapNotice = el('p', { className: 'status error', hidden: true });
   private readonly results = el('ol', { className: 'results' });
@@ -84,6 +92,9 @@ export class ControlsPanel {
 
   constructor(root: HTMLElement, private readonly handlers: PanelHandlers) {
     this.status.setAttribute('role', 'status');
+    this.categories.setAttribute('role', 'group');
+    this.categories.setAttribute('aria-label', 'Kategórie');
+    this.showAll.addEventListener('click', () => handlers.onShowAll());
 
     const submit = el('button', { type: 'submit', textContent: 'Hľadať' });
     const form = el('form', { className: 'ask' }, this.input, submit);
@@ -114,7 +125,7 @@ export class ControlsPanel {
       this.unknown,
       el('details', {}, el('summary', { textContent: 'SQL dotaz' }), el('pre', {}, this.sql)),
       this.mapNotice,
-      this.status,
+      el('div', { className: 'summary' }, this.status, this.showAll),
       this.results,
       this.attribution(),
     );
@@ -156,6 +167,7 @@ export class ControlsPanel {
   }
 
   showInterpretation({ filter, unknown }: ParseResult, displaySql: string): void {
+    this.filter = filter;
     this.renderTags(filter);
     this.unknown.hidden = unknown.length === 0;
     this.unknown.textContent = `Nerozumel som: ${unknown.map((text) => `„${text}“`).join(', ')}`;
@@ -163,6 +175,7 @@ export class ControlsPanel {
   }
 
   clearResults(): void {
+    this.showAll.hidden = true;
     this.rows.clear();
     this.results.replaceChildren();
   }
@@ -176,16 +189,27 @@ export class ControlsPanel {
       this.setStatus(`Počet výsledkov: ${pois.length}`);
     }
     this.clearResults();
+    // Pri hľadaní podľa názvu tlačidlá ukážu nájdené kategórie, filtrom sa stanú až po kliknutí.
+    if (this.filter?.name && !this.filter.categories.length) {
+      this.renderCategories(this.filter, CATEGORIES.filter((category) =>
+        pois.some((poi) => poi.category === category)));
+    }
+    this.showAll.hidden = pois.length === 0;
     this.results.append(...pois.slice(0, MAX_ROWS).map((poi) => this.resultRow(poi)));
   }
 
   showSelected(poi: Poi): void {
-    // Bod z mapy nemusí byť v skrátenom zozname, vtedy ho pridáme navrch.
-    if (!this.rows.has(poi.id)) this.results.prepend(this.resultRow(poi));
-    for (const [id, row] of this.rows) {
-      row.firstElementChild!.setAttribute('aria-pressed', String(id === poi.id));
-    }
+    this.markSelected(poi);
     this.rows.get(poi.id)!.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** Označí výsledok bez posunutia panela, bez výsledku označenie zruší. */
+  markSelected(poi: Poi | undefined): void {
+    // Bod z mapy nemusí byť v skrátenom zozname, vtedy ho pridáme navrch.
+    if (poi && !this.rows.has(poi.id)) this.results.prepend(this.resultRow(poi));
+    for (const [id, row] of this.rows) {
+      row.firstElementChild!.setAttribute('aria-pressed', String(id === poi?.id));
+    }
   }
 
   private resultRow(poi: Poi): HTMLLIElement {
@@ -210,30 +234,30 @@ export class ControlsPanel {
     return row;
   }
 
+  private renderCategories(filter: PoiFilter, active: Category[]): void {
+    this.categories.replaceChildren(...CATEGORIES.map((category) => {
+      const pressed = active.includes(category);
+      const button = el('button', { type: 'button' }, categoryIcon(category), CATEGORY_LABELS[category].many);
+      button.setAttribute('aria-pressed', String(pressed));
+      button.addEventListener('click', () =>
+        this.handlers.onFilter({
+          ...filter,
+          categories: pressed ? active.filter((item) => item !== category) : [...active, category],
+        }));
+      return button;
+    }));
+  }
+
   private renderTags(filter: PoiFilter): void {
     const change = (patch: Partial<PoiFilter>) => this.handlers.onFilter({ ...filter, ...patch });
-
-    const categories = el('div', { className: 'categories' });
-    categories.setAttribute('role', 'group');
-    categories.setAttribute('aria-label', 'Kategórie');
-    for (const category of CATEGORIES) {
-      const active = filter.categories.includes(category);
-      const button = el('button', { type: 'button' }, categoryIcon(category), CATEGORY_LABELS[category].many);
-      button.setAttribute('aria-pressed', String(active));
-      button.addEventListener('click', () =>
-        change({
-          categories: active
-            ? filter.categories.filter((item) => item !== category)
-            : [...filter.categories, category],
-        }));
-      categories.append(button);
-    }
+    this.renderCategories(filter, filter.categories);
 
     const bound = (value: number | undefined, current?: Bound): Bound | undefined =>
       value === undefined ? undefined : { value, inclusive: current?.inclusive ?? true };
 
     this.tags.replaceChildren(
-      categories,
+      this.categories,
+      this.nameTag(filter.name, (name) => change({ name })),
       this.regionTag(filter, change),
       this.numberTag(`Výška ${filter.minEle?.inclusive === false ? 'nad' : 'od'} (m)`, filter.minEle?.value,
         (value) => change({ minEle: bound(value, filter.minEle) })),
@@ -254,6 +278,12 @@ export class ControlsPanel {
     }
     return this.selectTag('Územie', options, current, (value) =>
       change({ regions: value ? (value.split('+') as Region[]) : [] }));
+  }
+
+  private nameTag(value: string | undefined, onChange: (value?: string) => void): HTMLElement {
+    const input = el('input', { type: 'text', placeholder: '–', autocomplete: 'off', value: value ?? '' });
+    input.addEventListener('change', () => onChange(input.value.trim() || undefined));
+    return el('label', { className: value === undefined ? 'tag wide' : 'tag wide active' }, 'Názov', input);
   }
 
   private numberTag(

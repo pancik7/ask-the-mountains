@@ -36,13 +36,33 @@ function fold(text: string): string {
   }).join('');
 }
 
+const wordsOf = (text: string): string[] => fold(text.normalize('NFC')).match(/[\p{L}\d]+/gu) ?? [];
+
+/** Názvy v dátach, podľa ktorých parser spozná, že slovo je z názvu. */
+export interface NameIndex {
+  words: string[];
+  /** Celé názvy ako slová oddelené medzerou. */
+  full: ReadonlySet<string>;
+}
+
+export function indexNames(names: string[]): NameIndex {
+  const split = names.map(wordsOf);
+  return { words: [...new Set(split.flat())], full: new Set(split.map((words) => words.join(' '))) };
+}
+
+const NO_NAMES = indexNames([]);
+/** Kratšie začiatky slov by sa zhodovali takmer s čímkoľvek. */
+const MIN_NAME_LENGTH = 3;
+/** Predložky označujú vzťah k miestu, ten nepodporujeme. */
+const PREPOSITIONS = new Set('pri pod nad pred medzi okolo blizko vedla nedaleko'.split(' '));
+
 function toNumber(text: string, unit?: string): number {
   // Bodka alebo medzera pred trojicou číslic oddeľuje tisíce: 1 500, 1.500.
   const value = Number(text.replace(/[ .](?=\d{3}(?!\d))/g, '').replace(',', '.'));
   return unit === 'km' ? value * 1000 : value;
 }
 
-export function parseQuery(input: string): ParseResult {
+export function parseQuery(input: string, names: NameIndex = NO_NAMES): ParseResult {
   const original = input.normalize('NFC').replace(/\s+/g, ' ').trim();
   let rest = fold(original);
   const filter: PoiFilter = { categories: [], regions: [], sort: 'ele_desc' };
@@ -129,8 +149,22 @@ export function parseQuery(input: string): ParseResult {
 
   // 5. Kategórie a zvyšné slová.
   for (const [pattern, category] of CATEGORY_WORDS) take(pattern, () => addCategory(category));
-  for (const match of rest.matchAll(/[\p{L}\d]+/gu)) {
-    if (!FILLER.has(match[0])) reject(match);
+  const isName = (word?: string) => word !== undefined && word.length >= MIN_NAME_LENGTH
+    && !FILLER.has(word) && !PREPOSITIONS.has(word) && names.words.some((name) => name.startsWith(word));
+  const left = [...rest.matchAll(/[\p{L}\d]+/gu)];
+  const nameWords: string[] = [];
+  left.forEach((match, i) => {
+    const [word] = match;
+    if (isName(word)) nameWords.push(original.slice(match.index, match.index + word.length));
+    // „pod“ býva súčasťou názvu, napríklad Chata pod Chlebom.
+    else if (!FILLER.has(word) && !(word === 'pod' && isName(left[i + 1]?.[0]))) reject(match);
+  });
+  if (nameWords.length) filter.name = nameWords.join(' ');
+
+  // Celý názov má prednosť pred významom jeho slov: Mirova chata je v dátach útulňa.
+  // Veta bez zvyšných slov je bežný dotaz, napríklad „Veľká Fatra“ je územie.
+  if ((nameWords.length || unknown.length) && names.full.has(wordsOf(original).join(' '))) {
+    return { filter: { categories: [], regions: [], sort: 'ele_desc', name: original }, unknown: [] };
   }
 
   unknown.sort((a, b) => a.at - b.at);
@@ -153,6 +187,9 @@ export function compileFilterToSql(filter: PoiFilter): CompiledQuery {
 
   if (filter.categories.length) where.push(`category IN (${filter.categories.map(bind).join(', ')})`);
   if (filter.regions.length) where.push(`region IN (${filter.regions.map(bind).join(', ')})`);
+  for (const word of wordsOf(filter.name ?? '')) {
+    where.push(`regexp_matches(strip_accents(lower(name)), ${bind(`\\b${word}`)})`);
+  }
   if (filter.minEle) where.push(`ele_m ${filter.minEle.inclusive ? '>=' : '>'} ${bind(filter.minEle.value)}`);
   if (filter.maxEle) where.push(`ele_m ${filter.maxEle.inclusive ? '<=' : '<'} ${bind(filter.maxEle.value)}`);
   if (filter.maxWaterM !== undefined) where.push(`dist_water_m <= ${bind(filter.maxWaterM)}`);

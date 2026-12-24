@@ -40,11 +40,19 @@ class PopupControl implements IControl {
     this.element.append(summary, popup);
   }
 
+  /** Stlačenie mimo okienka ho zbalí, voľby v ňom ostanú. */
+  private readonly closeOutside = (event: PointerEvent) => {
+    if (!this.element.contains(event.target as Node)) this.element.open = false;
+  };
+
   onAdd(): HTMLElement {
+    // Zachytáva sa skôr, než udalosť spracuje mapa.
+    document.addEventListener('pointerdown', this.closeOutside, true);
     return this.element;
   }
 
   onRemove(): void {
+    document.removeEventListener('pointerdown', this.closeOutside, true);
     this.element.remove();
   }
 }

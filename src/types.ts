@@ -17,6 +17,8 @@ export interface PoiFilter {
   categories: Category[];
   /** Prázdne pole = celé územie. */
   regions: Region[];
+  /** Slová z názvu, stačia ich začiatky a musia platiť všetky. */
+  name?: string;
   minEle?: Bound;
   maxEle?: Bound;
   /** Najväčšia vzdialenosť od prameňa v metroch. */

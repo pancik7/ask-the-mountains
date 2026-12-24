@@ -7,8 +7,14 @@ const publicUrl = (path: string) => new URL(import.meta.env.BASE_URL + path, doc
 
 export type RunQuery = (query: CompiledQuery) => Promise<Poi[]>;
 
+export interface PoiDatabase {
+  runQuery: RunQuery;
+  /** Všetky názvy v dátach. */
+  names: string[];
+}
+
 /** Spustí DuckDB vo workeri, načíta Parquet a vráti funkciu na dotazy nad `poi`. */
-export async function openPoiDatabase(): Promise<RunQuery> {
+export async function openPoiDatabase(): Promise<PoiDatabase> {
   const [response, db] = await Promise.all([
     fetch(publicUrl('data/sk_fatra_poi.parquet')),
     (async () => {
@@ -26,7 +32,10 @@ export async function openPoiDatabase(): Promise<RunQuery> {
   await connection.query('LOAD parquet');
   await connection.query(`CREATE VIEW poi AS SELECT * FROM 'poi.parquet'`);
 
-  return async ({ sql, params }) => {
+  const named = await connection.query('SELECT DISTINCT name FROM poi WHERE name IS NOT NULL');
+  const names = named.toArray().map((row) => row.toJSON().name as string);
+
+  const runQuery: RunQuery = async ({ sql, params }) => {
     const statement = await connection.prepare(sql);
     try {
       const table = await statement.query(...params);
@@ -35,4 +44,5 @@ export async function openPoiDatabase(): Promise<RunQuery> {
       await statement.close();
     }
   };
+  return { runQuery, names };
 }
