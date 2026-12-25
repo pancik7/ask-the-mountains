@@ -1,14 +1,16 @@
 import { WebMercatorViewport } from '@deck.gl/core';
 import { MapboxOverlay } from '@deck.gl/mapbox';
 import { LngLat, LngLatBounds } from 'maplibre-gl';
-import type { LngLatLike, Map as MapLibreMap } from 'maplibre-gl';
+import type { GeoJSONSource, LngLatLike, Map as MapLibreMap } from 'maplibre-gl';
 import type { Poi } from '../types';
 import { clusterMarkers, separateMarkers } from './cluster';
 import type { Marker, ScreenPoint } from './cluster';
 import {
-  AREA_BOUNDS, DEM_MAX_ZOOM, FLAT_MEDIA, MAX_PITCH, PITCH, SELECTED_ZOOM, TERRAIN_EXAGGERATION,
+  AREA_BOUNDS, DEM_MAX_ZOOM, FLAT_MEDIA, GUIDEPOSTS_URL, MAX_PITCH, PITCH, SELECTED_ZOOM, TERRAIN_EXAGGERATION,
 } from './config';
 import { createResultLayers } from './deckLayers';
+import { labelFeatures, matchGuideposts } from './labels';
+import type { Guidepost, GuidepostMatch } from './labels';
 import { AREA_MAX_ELEVATION, cachedHeights, isBehindTerrain } from './occlusion';
 import type { HeightAt } from './occlusion';
 import { createTerrainMap } from './terrainStyle';
@@ -145,6 +147,8 @@ export function frameCamera(pois: Poi[], start: Camera, options: FrameOptions): 
 export class MapView {
   private readonly map: MapLibreMap;
   private readonly overlay: MapboxOverlay;
+  private results: Poi[] = [];
+  /** Výsledky so štítkami smerovníkov. */
   private pois: Poi[] = [];
   private selectedId: string | undefined;
   private drawnZoom = 0;
@@ -155,6 +159,10 @@ export class MapView {
   private heightZoom = 0;
   private hiddenTimer: number | undefined;
   private terrainTimer: number | undefined;
+  /** Stále smerovníky z podkladu v poradí, v akom sú v súbore. */
+  private guideposts: Guidepost[] = [];
+  private match: GuidepostMatch = { hosted: [], own: new Map(), hostIds: new Set() };
+  private guidepostKey = '';
   /** 2D: pohľad zhora bez terénu, všetko leží v nulovej výške. */
   private flat = matchMedia(FLAT_MEDIA).matches;
   private readonly limits: ZoomLimits = { min: 0, max: 20 };
@@ -182,6 +190,9 @@ export class MapView {
     this.map.on('zoom', () => {
       if (Math.abs(this.map.getZoom() - this.drawnZoom) >= REDRAW_ZOOM_STEP) this.draw();
     });
+    // Vrstvy názvov a smerovníkov vzniknú až so štýlom, výsledky môžu byť hotové skôr.
+    this.map.on('style.load', () => this.render());
+    void this.loadGuideposts();
     this.map.on('move', () => this.scheduleHidden());
     this.map.on('sourcedata', (event) => {
       if (event.sourceId !== 'terrain' || !event.tile) return;
@@ -228,9 +239,44 @@ export class MapView {
   }
 
   show(pois: Poi[], selectedId: string | undefined): void {
-    this.pois = pois;
+    this.results = pois;
     this.selectedId = selectedId;
+    this.matchGuideposts();
     this.draw();
+  }
+
+  private async loadGuideposts(): Promise<void> {
+    try {
+      const response = await fetch(GUIDEPOSTS_URL);
+      if (!response.ok) throw new Error(`Smerovníky sa nepodarilo načítať (HTTP ${response.status}).`);
+      this.guideposts = (await response.json() as { features: Guidepost[] }).features;
+      this.matchGuideposts();
+      this.draw();
+    } catch (error) {
+      // Bez nich mapa funguje, len sa smerovník pri bode ukáže dvakrát.
+      console.warn(error);
+    }
+  }
+
+  /** Spáruje výsledky so stálymi smerovníkmi. Bod so smerovníkom dostane štítok. */
+  private matchGuideposts(): void {
+    this.match = matchGuideposts(this.guideposts, this.results);
+    this.pois = this.results.map((poi) =>
+      (!poi.has_guidepost && this.match.hostIds.has(poi.id) ? { ...poi, has_guidepost: true } : poi));
+  }
+
+  /** V podklade ostanú len smerovníky, ktoré neukazujú výsledky. Za terénom zmizne ikona aj názov. */
+  private updateGuideposts(hiddenIds: Set<string>): void {
+    if (!this.map.getLayer('atm-guidepost-names')) return;
+    const named = [...this.match.own]
+      .filter(([, id]) => !hiddenIds.has(id) && id !== this.selectedId).map(([index]) => index);
+    const shown = [...this.match.hosted, ...this.match.own.keys()];
+    // Zmena filtra prepočíta celú vrstvu, preto len keď je potrebná.
+    const key = `${shown}|${named}`;
+    if (key === this.guidepostKey) return;
+    this.guidepostKey = key;
+    this.map.setFilter('atm-guideposts', ['!', ['in', ['id'], ['literal', shown]]]);
+    this.map.setFilter('atm-guidepost-names', ['in', ['id'], ['literal', named]]);
   }
 
   private draw(): void {
@@ -292,7 +338,9 @@ export class MapView {
     const selectedSize = size * SELECTED_SCALE;
     // Vybraný bod sa nesmie stratiť, za terénom je len stlmený.
     const pois = this.pois.filter((poi) => !this.hidden.has(poi) || poi.id === this.selectedId);
-    const selectedHidden = [...this.hidden].some((poi) => poi.id === this.selectedId);
+    const hiddenIds = new Set([...this.hidden].map((poi) => poi.id));
+    const selectedHidden = this.selectedId !== undefined && hiddenIds.has(this.selectedId);
+    this.updateGuideposts(hiddenIds);
     const markers = zoom >= SEPARATE_ZOOM
       ? separateMarkers(pois, this.selectedId)
       : clusterMarkers(pois, {
@@ -305,6 +353,8 @@ export class MapView {
     this.overlay.setProps({
       layers: createResultLayers(markers, size, selectedSize, this.exaggeration, selectedHidden),
     });
+    this.map.getSource<GeoJSONSource>('result-labels')
+      ?.setData(labelFeatures(markers, { zoom, size, selectedSize, selectedHidden }));
   }
 
   /** Rovnaká projekcia, akou deck.gl kreslí ikony. */
