@@ -1,8 +1,8 @@
 import './style.css';
-import { openPoiDatabase } from './db/duckdb';
+import { DatabaseCrash, openPoiDatabase } from './db/duckdb';
 import type { RunQuery } from './db/duckdb';
 import {
-  compileFilterToSql, findPlace, hasConditions, indexNames, indexPlaces, parseQuery,
+  compileFilterToSql, findPlace, hasConditions, indexNames, indexPlaces, parseQuery, releasesCondition,
 } from './db/nlParser';
 import type { MapView } from './map/mapView';
 import type { ParseResult, Poi, PoiFilter } from './types';
@@ -41,14 +41,15 @@ const panel = new ControlsPanel(document.querySelector<HTMLElement>('#app')!, {
     frameNext = true;
     void search(parsed);
   },
-  // Pri zmene štítkov ostáva pohľad na mieste, presunie ho len iné územie, nový názov alebo iné miesto.
+  // Pri zmene štítkov ostáva pohľad na mieste, presunie ho len pridané územie, nový názov alebo iné miesto.
   onFilter: (filter) => {
-    // Prázdna mapa sa nesmie zaplniť len zmenou radenia alebo počtu.
-    if (nothingShown && !filter.categories.length && (!hasConditions(filter) || sameConditions(filter, shownFilter))) {
+    // Prázdna mapa sa nesmie zaplniť len zmenou radenia alebo počtu, ani zrušením podmienky.
+    if (nothingShown && !filter.categories.length
+      && (!hasConditions(filter) || sameConditions(filter, shownFilter) || releasesCondition(shownFilter, filter))) {
       showNothing({ filter, unknown });
       return;
     }
-    if (filter.regions.join('+') !== shownFilter.regions.join('+')) frameNext = true;
+    if (filter.regions.some((region) => !shownFilter.regions.includes(region))) frameNext = true;
     if (filter.name && filter.name !== shownFilter.name) frameNext = true;
     if (filter.near && filter.near.name !== shownFilter.near?.name) frameNext = true;
     void search({ filter, unknown });
@@ -121,7 +122,8 @@ async function search(parsed: ParseResult): Promise<void> {
     console.error(error);
     panel.clearResults();
     setResults([]);
-    panel.setStatus('Dotaz zlyhal. Skús ho upraviť.', true);
+    panel.setStatus(error instanceof DatabaseCrash
+      ? 'Databáza prestala fungovať. Obnov stránku.' : 'Dotaz zlyhal. Skús ho upraviť.', true);
   }
 }
 
@@ -147,7 +149,7 @@ async function startMap(): Promise<void> {
   try {
     const { MapView } = await import('./map/mapView');
     mapView = new MapView(panel.mapElement, panel.panelElement, {
-      onSelect: select, onError: fail, describe: describePois,
+      onSelect: select, onError: fail, onRecovered: () => panel.clearMapNotice(), describe: describePois,
     });
     if (results.length) {
       drawResults();

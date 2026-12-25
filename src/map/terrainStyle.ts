@@ -1,5 +1,5 @@
 import { LngLat, Map as MapLibreMap, NavigationControl } from 'maplibre-gl';
-import type { ExpressionSpecification, RasterDEMSourceSpecification } from 'maplibre-gl';
+import type { ExpressionSpecification, RasterDEMSourceSpecification, SymbolLayerSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import signpost from '../icons/signpost.svg?raw';
 import { LayerControl, ModeControl, ThemeControl } from '../ui/MapControls';
@@ -7,6 +7,7 @@ import {
   AREA_BOUNDS, AREA_URL, BASEMAP_STYLE_URL, DEM_ATTRIBUTION, DEM_MAX_ZOOM, DEM_TILES_URL, DEM_TILE_SIZE, GUIDEPOSTS_URL,
   MAX_PITCH, PITCH, TERRAIN_EXAGGERATION, TRAILS_URL,
 } from './config';
+import { LABEL_FONT_SIZE, labelOffset } from './labels';
 import { DEFAULT_THEME, LAYER_GROUPS, THEMES } from './themes';
 import type { LayerGroup, MapTheme } from './themes';
 
@@ -42,6 +43,18 @@ const byZoom = (...stops: (number | ExpressionSpecification)[]) =>
 
 /** Obrázok má dvojnásobné rozlíšenie, na mape je symbol polovičný. */
 const GUIDEPOST_PX = 40;
+/** Od tohto priblíženia vidno stále smerovníky. */
+export const GUIDEPOST_MIN_ZOOM = 13;
+
+const GUIDEPOST_FONT_SIZE = 11;
+
+/** Názov smerovníka je rovnaký v podklade aj pri smerovníku vo výsledkoch. */
+const GUIDEPOST_NAME = {
+  'text-field': ['step', ['zoom'], '', 14, ['concat', ['get', 'name'], '\n', ['get', 'ele'], ' m']],
+  'text-font': ['Noto Sans Regular'],
+  'text-size': GUIDEPOST_FONT_SIZE,
+  'text-anchor': 'top',
+} satisfies SymbolLayerSpecification['layout'];
 
 /** Úpravy podkladu, ktoré platia pre všetky štýly. */
 function prepareBasemap(map: MapLibreMap): void {
@@ -143,22 +156,60 @@ function addLayers(map: MapLibreMap): void {
   line('atm-border-casing', 1.5);
   line('atm-border', 0);
 
-  map.addSource('guideposts', { type: 'geojson', data: GUIDEPOSTS_URL });
+  // Podľa poradového čísla skryje MapView smerovníky, ktoré už ukazujú výsledky.
+  map.addSource('guideposts', { type: 'geojson', data: GUIDEPOSTS_URL, generateId: true });
   map.addLayer({
     id: 'atm-guideposts',
     type: 'symbol',
     source: 'guideposts',
-    minzoom: 13,
+    minzoom: GUIDEPOST_MIN_ZOOM,
     layout: {
-      'icon-allow-overlap': true,
-      'text-field': ['step', ['zoom'], '', 14, ['concat', ['get', 'name'], '\n', ['get', 'ele'], ' m']],
-      'text-font': ['Noto Sans Regular'],
-      'text-size': 11,
-      'text-anchor': 'top',
-      'text-offset': [0, 0.9],
+      // Na svojom bode stojí päta stĺpika. Pri prekrytí sa kreslí len jeden smerovník.
+      'icon-anchor': 'bottom',
+      ...GUIDEPOST_NAME,
+      'text-offset': [0, 0.1],
       'text-optional': true,
     },
     paint: { 'text-halo-width': 1.2 },
+  });
+
+  // Smerovníky vo výsledkoch: symbol nahrádza ikona, názov ostáva a je pod ňou. Ktoré to sú, určuje MapView.
+  map.addLayer({
+    id: 'atm-guidepost-names',
+    type: 'symbol',
+    source: 'guideposts',
+    minzoom: GUIDEPOST_MIN_ZOOM,
+    filter: ['in', ['id'], ['literal', []]],
+    layout: { ...GUIDEPOST_NAME, 'text-offset': [0, 1.3] },
+    paint: { 'text-halo-width': 1.2 },
+  });
+
+  // Názvy výsledkov dopĺňa MapView. Posledná vrstva má pri prekrytí prednosť pred podkladom.
+  map.addSource('result-labels', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  // Smerovník, ktorého ikonu odsunuli susedné body, má názov pod ňou a nie na svojom mieste.
+  map.addLayer({
+    id: 'atm-moved-guidepost-names',
+    type: 'symbol',
+    source: 'result-labels',
+    minzoom: GUIDEPOST_MIN_ZOOM,
+    filter: ['has', 'ele'],
+    layout: { ...GUIDEPOST_NAME, 'text-offset': labelOffset(GUIDEPOST_FONT_SIZE) },
+    paint: { 'text-halo-width': 1.2 },
+  });
+  map.addLayer({
+    id: 'atm-result-labels',
+    type: 'symbol',
+    source: 'result-labels',
+    filter: ['!', ['has', 'ele']],
+    layout: {
+      'text-field': ['get', 'name'],
+      'text-font': ['Noto Sans Bold'],
+      'text-size': LABEL_FONT_SIZE,
+      'text-anchor': ['case', ['get', 'selected'], 'bottom', 'top'],
+      'text-offset': labelOffset(LABEL_FONT_SIZE),
+      'symbol-sort-key': ['get', 'order'],
+    },
+    paint: { 'text-halo-width': 1.5, 'text-opacity': ['case', ['get', 'dimmed'], 0.4, 1] },
   });
 }
 
@@ -237,8 +288,12 @@ function themePainter(map: MapLibreMap): (theme: MapTheme) => void {
     paint('atm-trails', 'line-color', ['match', ['get', 'c'], ...Object.entries(marked).flat(), other]);
     paint('atm-trails-casing', 'line-color', theme.trailCasing);
 
-    paint('atm-guideposts', 'text-color', theme.guidepost.color);
-    paint('atm-guideposts', 'text-halo-color', theme.guidepost.halo);
+    for (const id of ['atm-guideposts', 'atm-guidepost-names', 'atm-moved-guidepost-names']) {
+      paint(id, 'text-color', theme.guidepost.color);
+      paint(id, 'text-halo-color', theme.guidepost.halo);
+    }
+    paint('atm-result-labels', 'text-color', theme.labels?.text ?? '#1d282c');
+    paint('atm-result-labels', 'text-halo-color', theme.labels?.halo ?? '#ffffff');
     current = theme;
     guidepostImage(map, theme.guidepost).then((id) => {
       if (current === theme) map.setLayoutProperty('atm-guideposts', 'icon-image', id);

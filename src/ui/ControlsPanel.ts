@@ -1,7 +1,8 @@
 import chevronIcon from '../icons/chevron_left.svg?raw';
 import locationIcon from '../icons/location_searching.svg?raw';
 import tuneIcon from '../icons/tune.svg?raw';
-import { hasConditions } from '../db/nlParser';
+import { hasConditions, releasesCondition } from '../db/nlParser';
+import { OSM_DATA_DATE } from '../map/config';
 import { MARKER_URLS } from '../map/icons';
 import { CATEGORIES, REGIONS } from '../types';
 import type {
@@ -21,15 +22,23 @@ const CATEGORY_LABELS: Record<Category, { many: string; one: string; unnamed: st
 /** Prístup a pitnosť z OSM. Chýbajúci údaj sa priznáva, neznamená „áno“. */
 const ACCESS_LABELS = { yes: 'verejná', permit: 'len na povolenie', private: 'súkromná', no: 'neprístupná' };
 const DRINKING_LABELS = { yes: 'pitný podľa OSM', conditional: 'pitný s podmienkou', no: 'nepitný' };
+/** Farba štítka podľa hodnoty, bez údaja ostáva sivý. */
+const BADGE_CLASSES = { yes: 'badge ok', permit: 'badge limited', conditional: 'badge limited', private: 'badge warn', no: 'badge warn' };
 
-function poiNotice(poi: Poi): { text: string; warn: boolean } | undefined {
+function poiBadge(poi: Poi): HTMLElement | undefined {
   if (poi.category === 'hut' || poi.category === 'wilderness_hut') {
     const { access } = poi;
-    return { text: access ? ACCESS_LABELS[access] : 'prístup neuvedený', warn: access === 'private' || access === 'no' };
+    return el('span', {
+      className: access ? BADGE_CLASSES[access] : 'badge',
+      textContent: access ? ACCESS_LABELS[access] : 'prístup neuvedený',
+    });
   }
   if (poi.category === 'spring') {
     const { drinking_water: drinking } = poi;
-    return { text: drinking ? DRINKING_LABELS[drinking] : 'pitnosť neuvedená', warn: drinking === 'no' };
+    return el('span', {
+      className: drinking ? BADGE_CLASSES[drinking] : 'badge',
+      textContent: drinking ? DRINKING_LABELS[drinking] : 'pitnosť neuvedená',
+    });
   }
   return undefined;
 }
@@ -122,6 +131,8 @@ export class ControlsPanel {
   private fromText = false;
   private readonly categories = el('div', { className: 'categories' });
   private filter: PoiFilter | undefined;
+  /** Zapnuté tlačidlá kategórií, aj keď ich určili len nájdené výsledky. */
+  private shownCategories: Category[] = [];
   private readonly unknown = el('p', { className: 'unknown', hidden: true });
   private readonly status = el('p', { className: 'status' });
   private readonly showAll = el('button', {
@@ -130,6 +141,10 @@ export class ControlsPanel {
   private readonly mapNotice = el('p', { className: 'status error', hidden: true });
   private readonly results = el('ol', { className: 'results' });
   private readonly rows = new Map<string, HTMLLIElement>();
+  /** Vybraný bod z mapy, ktorý v skrátenom zozname nie je a stojí navrchu. */
+  private extraId: string | undefined;
+  /** Bod vybraný pri zbalenom paneli, po rozbalení sa k nemu zoznam posunie. */
+  private scrollToId: string | undefined;
 
   constructor(root: HTMLElement, private readonly handlers: PanelHandlers) {
     this.status.setAttribute('role', 'status');
@@ -142,7 +157,8 @@ export class ControlsPanel {
     const form = el('form', { className: 'ask' }, this.input, submit);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      this.ask(this.input.value);
+      // Prázdna otázka by zobrazila všetky body.
+      if (this.input.value.trim()) this.ask(this.input.value);
     });
     // Rozpísaná veta je nová otázka, nie upravená stará.
     this.input.addEventListener('input', () => this.markEdited(false));
@@ -189,18 +205,24 @@ export class ControlsPanel {
     this.handlers.onText(text);
   }
 
-  /** Ručná zmena filtra. Po zrušení poslednej podmienky sa nesmie zobraziť všetko. */
+  /** Ručná zmena filtra. Po zrušení podmienky ostanú zapnuté kategórie, bez nich sa nesmie zobraziť všetko. */
   private edit(filter: PoiFilter): void {
     this.fromText = false;
+    if (!filter.categories.length && this.filter && releasesCondition(this.filter, filter)) {
+      filter = { ...filter, categories: this.shownCategories };
+    }
     const emptied = !hasConditions(filter) && this.filter !== undefined && hasConditions(this.filter);
     if (emptied) this.handlers.onNoCategory(filter);
     else this.handlers.onFilter(filter);
   }
 
+  /** Zruší otázku a všetky filtre, zapnuté kategórie ostanú. */
   private clearAll(): void {
     this.input.value = '';
     this.fromText = false;
-    this.handlers.onNoCategory({ categories: [], regions: [], sort: DEFAULT_SORT });
+    const filter: PoiFilter = { categories: this.shownCategories, regions: [], sort: DEFAULT_SORT };
+    if (filter.categories.length) this.handlers.onFilter(filter);
+    else this.handlers.onNoCategory(filter);
   }
 
   private setFiltersOpen(open: boolean): void {
@@ -220,7 +242,11 @@ export class ControlsPanel {
     const setCollapsed = (collapsed: boolean) => {
       if (collapsed) scrollTop = this.panelElement.scrollTop;
       this.panelElement.classList.toggle('collapsed', collapsed);
-      if (!collapsed) this.panelElement.scrollTop = scrollTop;
+      if (!collapsed) {
+        this.panelElement.scrollTop = scrollTop;
+        if (this.scrollToId) this.rows.get(this.scrollToId)?.scrollIntoView({ block: 'nearest' });
+        this.scrollToId = undefined;
+      }
       const title = collapsed ? 'Rozbaliť panel' : 'Zbaliť panel';
       button.title = title;
       button.setAttribute('aria-label', title);
@@ -236,6 +262,10 @@ export class ControlsPanel {
   setMapNotice(text: string): void {
     this.mapNotice.hidden = false;
     this.mapNotice.textContent = text;
+  }
+
+  clearMapNotice(): void {
+    this.mapNotice.hidden = true;
   }
 
   setReady(ready: boolean): void {
@@ -258,7 +288,8 @@ export class ControlsPanel {
     const active = filter.categories.length > 0 || count > 0;
     const misunderstood = this.fromText && unknown.length > 0;
     this.heading.hidden = !this.fromText || !active;
-    this.clearButton.hidden = !active && !misunderstood;
+    // Samotné kategórie sa vypínajú ich tlačidlami.
+    this.clearButton.hidden = count === 0 && !misunderstood && !(active && this.input.value.trim());
     this.markEdited(!this.fromText && this.input.value.trim() !== '');
     this.unknown.hidden = !misunderstood;
     this.unknown.textContent =
@@ -269,6 +300,7 @@ export class ControlsPanel {
     this.showAll.hidden = true;
     this.examples.hidden = false;
     this.rows.clear();
+    this.extraId = undefined;
     this.results.replaceChildren();
   }
 
@@ -293,13 +325,22 @@ export class ControlsPanel {
 
   showSelected(poi: Poi): void {
     this.markSelected(poi);
-    this.rows.get(poi.id)!.scrollIntoView({ block: 'nearest' });
+    if (this.panelElement.classList.contains('collapsed')) this.scrollToId = poi.id;
+    else this.rows.get(poi.id)!.scrollIntoView({ block: 'nearest' });
   }
 
   /** Označí výsledok bez posunutia panela, bez výsledku označenie zruší. */
   markSelected(poi: Poi | undefined): void {
     // Bod z mapy nemusí byť v skrátenom zozname, vtedy ho pridáme navrch.
-    if (poi && !this.rows.has(poi.id)) this.results.prepend(this.resultRow(poi));
+    if (this.extraId !== undefined && this.extraId !== poi?.id) {
+      this.rows.get(this.extraId)?.remove();
+      this.rows.delete(this.extraId);
+      this.extraId = undefined;
+    }
+    if (poi && !this.rows.has(poi.id)) {
+      this.results.prepend(this.resultRow(poi));
+      this.extraId = poi.id;
+    }
     for (const [id, row] of this.rows) {
       row.firstElementChild!.setAttribute('aria-pressed', String(id === poi?.id));
     }
@@ -313,7 +354,7 @@ export class ControlsPanel {
         ? `pitný prameň ${meters.format(poi.dist_drinking_m)} m`
         : `prameň ${meters.format(poi.dist_water_m)} m`);
     }
-    const notice = poiNotice(poi);
+    const badge = poiBadge(poi);
     if (poi.dist_place_m !== undefined && this.filter?.near) {
       details.push(`${this.filter.near.name} ${distance(poi.dist_place_m)}`);
     }
@@ -328,7 +369,7 @@ export class ControlsPanel {
         el('span', { className: 'result-title' }, el('strong', { textContent: poiName(poi) }), elevation),
         // Riadok sa láme len medzi údajmi, nie vnútri nich.
         el('small', {},
-          ...(notice ? [el('span', { className: notice.warn ? 'warn' : '', textContent: `${notice.text} ·` }), ' '] : []),
+          ...(badge ? [badge, ' '] : []),
           ...details.flatMap((text, i) =>
             [el('span', { textContent: i < details.length - 1 ? `${text} ·` : text }), ' '])),
         ...(poi.guidepost_names ? [el('small', { className: 'result-guidepost' },
@@ -342,6 +383,15 @@ export class ControlsPanel {
   }
 
   private renderCategories(filter: PoiFilter, active: Category[]): void {
+    this.shownCategories = active;
+    const toggleAll = el('button', {
+      type: 'button', className: 'toggle-all', textContent: active.length ? 'Vypnúť všetky' : 'Zapnúť všetky',
+    });
+    toggleAll.addEventListener('click', () => {
+      this.fromText = false;
+      if (active.length) this.handlers.onNoCategory({ ...filter, categories: [] });
+      else this.handlers.onFilter({ ...filter, categories: [...CATEGORIES] });
+    });
     this.categories.replaceChildren(...CATEGORIES.map((category) => {
       const pressed = active.includes(category);
       const button = el('button', { type: 'button' }, categoryIcon(category), CATEGORY_LABELS[category].many);
@@ -354,7 +404,7 @@ export class ControlsPanel {
         else this.handlers.onNoCategory({ ...filter, categories });
       });
       return button;
-    }));
+    }), toggleAll);
   }
 
   /** Štítky len tých podmienok, ktoré platia. Kliknutie podmienku zruší. */
@@ -470,7 +520,9 @@ export class ControlsPanel {
 
   private attribution(): HTMLElement {
     const link = (href: string, textContent: string) => el('a', { href, textContent });
+    const date = new Date(OSM_DATA_DATE).toLocaleDateString('sk-SK', { timeZone: 'UTC' });
     return el('footer', {},
+      el('div', {}, el('span', { className: 'badge', textContent: `Dáta OSM k ${date}` })),
       'Dáta © ', link('https://www.openstreetmap.org/copyright', 'prispievatelia OpenStreetMap'),
       ' · Výšky ', link('https://mapterhorn.com/attribution', 'Mapterhorn'), ', DMR 5.0 © ÚGKK SR · Podklad ', link('https://openfreemap.org/', 'OpenFreeMap'),
       ' © ', link('https://openmaptiles.org/', 'OpenMapTiles'));

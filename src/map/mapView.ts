@@ -1,18 +1,26 @@
 import { WebMercatorViewport } from '@deck.gl/core';
 import { MapboxOverlay } from '@deck.gl/mapbox';
-import { LngLatBounds } from 'maplibre-gl';
-import type { LngLatLike, Map as MapLibreMap } from 'maplibre-gl';
+import { LngLat, LngLatBounds } from 'maplibre-gl';
+import type { GeoJSONSource, LngLatLike, Map as MapLibreMap } from 'maplibre-gl';
 import type { Poi } from '../types';
 import { clusterMarkers, separateMarkers } from './cluster';
 import type { Marker, ScreenPoint } from './cluster';
-import { AREA_BOUNDS, FLAT_MEDIA, MAX_PITCH, PITCH, SELECTED_ZOOM, TERRAIN_EXAGGERATION } from './config';
+import {
+  AREA_BOUNDS, DEM_MAX_ZOOM, FLAT_MEDIA, GUIDEPOSTS_URL, MAX_PITCH, PITCH, SELECTED_ZOOM, TERRAIN_EXAGGERATION,
+} from './config';
 import { createResultLayers } from './deckLayers';
-import { createTerrainMap } from './terrainStyle';
+import { isMovedGuidepost, labelFeatures, matchGuideposts } from './labels';
+import type { Guidepost, GuidepostMatch, GuidepostProperties, LabelOptions } from './labels';
+import { AREA_MAX_ELEVATION, cachedHeights, isBehindTerrain } from './occlusion';
+import type { HeightAt } from './occlusion';
+import { createTerrainMap, GUIDEPOST_MIN_ZOOM } from './terrainStyle';
 import type { ZoomLimits } from './terrainStyle';
 
 export interface MapHandlers {
   onSelect(poi: Poi): void;
   onError(): void;
+  /** Mapa sa po chybe znova načítala celá. */
+  onRecovered(): void;
   /** Popis bodu alebo skupiny bodov rovnakej kategórie. */
   describe(pois: Poi[]): string;
 }
@@ -29,9 +37,26 @@ const SELECTED_SCALE = 1.5;
 const ZOOM_OUT_RESERVE = 0.1;
 /** Pri približovaní sa skupiny prepočítajú aj počas pohybu, vždy po takejto zmene. */
 const REDRAW_ZOOM_STEP = 0.5;
+/** Ako často sa počas pohybu zisťuje, ktoré body sú za terénom. */
+const HIDDEN_INTERVAL_MS = 150;
+/** Tolerancia na hrane hrebeňa v pixeloch, najmenej však v metroch. */
+const CLEARANCE_PX = 2;
+const MIN_CLEARANCE_M = 5;
+/** Hustota mriežky výšok, pri oddialení stačí hrubšia. */
+const HEIGHT_CELL_PX = 4;
+const MIN_HEIGHT_CELL_M = 25;
+/** Krok merania pri bode oproti rozostupu mriežky. */
+const SIGHT_STEP = 0.8;
+/** Koľko pixelov za okrajom obrazovky sa ešte zisťuje, či je bod za terénom. */
+const HIDDEN_MARGIN_PX = 200;
+/** Po načítaní dlaždíc terénu sa chvíľu čaká na ďalšie, výšky sa potom čítajú nanovo. */
+const TERRAIN_SETTLE_MS = 400;
 
-/** Ikony majú 18 px pri pohľade na celé územie a 30 px zblízka. */
-const iconSize = (zoom: number) => 18 + 12 * Math.min(Math.max((zoom - 9) / 5, 0), 1);
+const metersPerPixel = (zoom: number, lat: number) =>
+  (40_075_016 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** zoom);
+
+/** Ikony majú 18 px pri pohľade na celé územie a 24 px zblízka. */
+const iconSize = (zoom: number) => 18 + 6 * Math.min(Math.max((zoom - 9) / 5, 0), 1);
 
 const boundsOf = (pois: Poi[]) =>
   pois.reduce((box, poi) => box.extend([poi.lon, poi.lat]), new LngLatBounds());
@@ -126,9 +151,27 @@ export function frameCamera(pois: Poi[], start: Camera, options: FrameOptions): 
 export class MapView {
   private readonly map: MapLibreMap;
   private readonly overlay: MapboxOverlay;
+  private results: Poi[] = [];
+  /** Výsledky so štítkami smerovníkov. */
   private pois: Poi[] = [];
   private selectedId: string | undefined;
   private drawnZoom = 0;
+  /** Body za terénom, v 2D žiadne. */
+  private hidden = new Set<Poi>();
+  private heightAt: HeightAt | undefined;
+  /** Priblíženie, pre ktoré platí mriežka výšok. */
+  private heightZoom = 0;
+  /** Rozostup mriežky výšok v metroch. */
+  private heightCell = MIN_HEIGHT_CELL_M;
+  private hiddenTimer: number | undefined;
+  private terrainTimer: number | undefined;
+  /** Stále smerovníky z podkladu v poradí, v akom sú v súbore. */
+  private guideposts: Guidepost[] = [];
+  private match: GuidepostMatch = { hosted: [], own: new Map(), hostIds: new Set() };
+  /** Smerovníky, ktoré sú samy výsledkom, podľa id výsledku. */
+  private ownGuideposts = new Map<string, GuidepostProperties>();
+  private guidepostKey = '';
+  private labelKey = '';
   /** 2D: pohľad zhora bez terénu, všetko leží v nulovej výške. */
   private flat = matchMedia(FLAT_MEDIA).matches;
   private readonly limits: ZoomLimits = { min: 0, max: 20 };
@@ -148,13 +191,39 @@ export class MapView {
       getTooltip: ({ object }) => (object ? { text: handlers.describe((object as Marker).pois) } : null),
     });
     this.map.addControl(this.overlay);
+    let failed = false;
+    let noticed = false;
     this.map.on('error', (event) => {
       console.warn(event.error);
+      failed = true;
+      noticed = true;
       handlers.onError();
+    });
+    // Prvé dokončenie po chybe môže byť aj bez chýbajúcich dlaždíc, rozhoduje až ďalšie bez novej chyby.
+    this.map.on('idle', () => {
+      if (noticed && !failed) {
+        noticed = false;
+        handlers.onRecovered();
+      }
+      failed = false;
     });
     this.map.on('moveend', () => this.draw());
     this.map.on('zoom', () => {
-      if (Math.abs(this.map.getZoom() - this.drawnZoom) >= REDRAW_ZOOM_STEP) this.draw();
+      const zoom = this.map.getZoom();
+      const guidepostsAppeared = zoom >= GUIDEPOST_MIN_ZOOM && this.drawnZoom < GUIDEPOST_MIN_ZOOM;
+      if (guidepostsAppeared || Math.abs(zoom - this.drawnZoom) >= REDRAW_ZOOM_STEP) this.draw();
+    });
+    // Vrstvy názvov a smerovníkov vzniknú až so štýlom, výsledky môžu byť hotové skôr.
+    this.map.on('style.load', () => this.render());
+    void this.loadGuideposts();
+    this.map.on('move', () => this.scheduleHidden());
+    this.map.on('sourcedata', (event) => {
+      if (event.sourceId !== 'terrain' || !event.tile) return;
+      window.clearTimeout(this.terrainTimer);
+      this.terrainTimer = window.setTimeout(() => {
+        this.heightAt = undefined;
+        this.scheduleHidden();
+      }, TERRAIN_SETTLE_MS);
     });
     this.reservePanelSpace();
     this.map.on('resize', () => this.reservePanelSpace());
@@ -175,36 +244,160 @@ export class MapView {
   private setFlat(flat: boolean): void {
     this.flat = flat;
     this.draw();
-    if (!flat) this.map.setMaxPitch(MAX_PITCH);
-    // Až po narovnaní, inak by mapa skočila. V 2D sa potom nedá nakloniť.
-    this.map.once('moveend', () => {
-      if (this.flat) this.map.setMaxPitch(0);
+    if (flat) {
+      // Až po narovnaní, inak by mapa skočila. V 2D sa potom nedá nakloniť.
+      this.map.once('moveend', () => {
+        if (this.flat) this.map.setMaxPitch(0);
+      });
+      this.map.easeTo({ pitch: this.pitch });
+      return;
+    }
+    this.map.setMaxPitch(MAX_PITCH);
+    // MapLibre 5.24 po prelete už neupravuje výšku stredu podľa terénu. Koniec pohybu s freezeElevation to obnoví.
+    this.map.easeTo({ duration: 0, freezeElevation: true });
+    // Kým terén nie je načítaný, má výšku 0 a po naklonení by kamera skončila v hore.
+    this.map.once('idle', () => {
+      if (!this.flat) this.map.easeTo({ pitch: this.pitch });
     });
-    this.map.easeTo({ pitch: this.pitch });
   }
 
   show(pois: Poi[], selectedId: string | undefined): void {
-    this.pois = pois;
+    this.results = pois;
     this.selectedId = selectedId;
+    this.matchGuideposts();
     this.draw();
   }
 
-  /** Zlúči body podľa toho, ako sú práve blízko seba na obrazovke. */
+  private async loadGuideposts(): Promise<void> {
+    try {
+      const response = await fetch(GUIDEPOSTS_URL);
+      if (!response.ok) throw new Error(`Smerovníky sa nepodarilo načítať (HTTP ${response.status}).`);
+      this.guideposts = (await response.json() as { features: Guidepost[] }).features;
+      this.matchGuideposts();
+      this.draw();
+    } catch (error) {
+      // Bez nich mapa funguje, len sa smerovník pri bode ukáže dvakrát.
+      console.warn(error);
+    }
+  }
+
+  /** Spáruje výsledky so stálymi smerovníkmi. Bod so smerovníkom dostane štítok. */
+  private matchGuideposts(): void {
+    this.match = matchGuideposts(this.guideposts, this.results);
+    this.ownGuideposts = new Map([...this.match.own].map(([index, id]) => [id, this.guideposts[index].properties]));
+    this.pois = this.results.map((poi) =>
+      (!poi.has_guidepost && this.match.hostIds.has(poi.id) ? { ...poi, has_guidepost: true } : poi));
+  }
+
+  /** V podklade ostanú len smerovníky, ktoré neukazujú výsledky. Za terénom zmizne ikona aj názov. */
+  private updateGuideposts(hiddenIds: Set<string>, markers: Marker[]): void {
+    // Zmena filtra prekreslí celý terén, preto len keď smerovníky vidno a keď sa naozaj zmenili.
+    if (this.drawnZoom < GUIDEPOST_MIN_ZOOM || !this.map.getLayer('atm-guidepost-names')) return;
+    // Názov odsunutého smerovníka je medzi názvami výsledkov.
+    const moved = new Set(markers.filter(isMovedGuidepost).map(({ pois }) => pois[0].id));
+    const named = [...this.match.own]
+      .filter(([, id]) => !hiddenIds.has(id) && !moved.has(id) && id !== this.selectedId).map(([index]) => index);
+    const shown = [...this.match.hosted, ...this.match.own.keys()];
+    const key = `${shown}|${named}`;
+    if (key === this.guidepostKey) return;
+    this.guidepostKey = key;
+    this.map.setFilter('atm-guideposts', ['!', ['in', ['id'], ['literal', shown]]]);
+    this.map.setFilter('atm-guidepost-names', ['in', ['id'], ['literal', named]]);
+  }
+
+  private updateLabels(markers: Marker[], options: LabelOptions): void {
+    const source = this.map.getSource<GeoJSONSource>('result-labels');
+    if (!source) return;
+    const labels = labelFeatures(markers, options);
+    // Nové dáta prekreslia aj trasy a tieňovanie na teréne, preto len keď sa názvy zmenili.
+    const key = JSON.stringify(labels.features);
+    if (key === this.labelKey) return;
+    this.labelKey = key;
+    source.setData(labels);
+  }
+
   private draw(): void {
+    // Čakajúci prepočet by hneď zopakoval ten istý výpočet.
+    window.clearTimeout(this.hiddenTimer);
+    this.hiddenTimer = undefined;
+    this.updateHidden();
+    this.render();
+  }
+
+  /** Počas pohybu sa prekresľuje, len keď sa niektorý bod skryl alebo ukázal. */
+  private scheduleHidden(): void {
+    if (this.flat || this.hiddenTimer !== undefined) return;
+    this.hiddenTimer = window.setTimeout(() => {
+      this.hiddenTimer = undefined;
+      if (this.updateHidden()) this.render();
+    }, HIDDEN_INTERVAL_MS);
+  }
+
+  /** Zistí, ktoré body sú za terénom, a vráti, či sa niečo zmenilo. */
+  private updateHidden(): boolean {
+    const before = this.hidden;
+    this.hidden = new Set(this.flat ? [] : this.pois.filter(this.behindTerrain()));
+    return before.size !== this.hidden.size || [...this.hidden].some((poi) => !before.has(poi));
+  }
+
+  private behindTerrain(): (poi: Poi) => boolean {
+    const { terrain, transform } = this.map;
+    if (!terrain) return () => false;
+    const zoom = this.map.getZoom();
+    const { lat: centerLat } = this.map.getCenter();
+    if (!this.heightAt || this.heightZoom !== Math.ceil(zoom)) {
+      this.heightZoom = Math.ceil(zoom);
+      // MapLibre hľadá načítanú dlaždicu len smerom k hrubším, preto sa pýtame na jemnejšiu, než je na obrazovke.
+      const tileZoom = Math.min(this.heightZoom + 2, DEM_MAX_ZOOM + 1);
+      this.heightCell = Math.max(MIN_HEIGHT_CELL_M, HEIGHT_CELL_PX * metersPerPixel(this.heightZoom, centerLat));
+      this.heightAt = cachedHeights(
+        (lon, lat) => terrain.getElevationForLngLatZoom(new LngLat(lon, lat), tileZoom),
+        this.heightCell,
+        AREA_BOUNDS,
+      );
+    }
+    const { heightAt, exaggeration } = this;
+    const { lng: lon, lat } = transform.getCameraLngLat();
+    const camera = { lon, lat, height: transform.getCameraAltitude() };
+    const options = {
+      clearance: Math.max(MIN_CLEARANCE_M, CLEARANCE_PX * metersPerPixel(zoom, centerLat)),
+      maxHeight: AREA_MAX_ELEVATION * exaggeration,
+      step: SIGHT_STEP * this.heightCell,
+    };
+    const project = this.projection();
+    const { clientWidth: width, clientHeight: height } = this.map.getContainer();
+    const nearScreen = (at: ScreenPoint | null) => at !== null
+      && at[0] > -HIDDEN_MARGIN_PX && at[0] < width + HIDDEN_MARGIN_PX
+      && at[1] > -HIDDEN_MARGIN_PX && at[1] < height + HIDDEN_MARGIN_PX;
+    return (poi) => nearScreen(project(poi)) && isBehindTerrain(
+      { lon: poi.lon, lat: poi.lat, height: poi.ele_m * exaggeration }, camera, heightAt, options);
+  }
+
+  /** Zlúči viditeľné body podľa toho, ako sú práve blízko seba na obrazovke. */
+  private render(): void {
     const zoom = this.map.getZoom();
     this.drawnZoom = zoom;
     const size = iconSize(zoom);
     const selectedSize = size * SELECTED_SCALE;
+    // Vybraný bod sa nesmie stratiť, za terénom je len stlmený.
+    const pois = this.pois.filter((poi) => !this.hidden.has(poi) || poi.id === this.selectedId);
+    const hiddenIds = new Set([...this.hidden].map((poi) => poi.id));
+    const selectedHidden = this.selectedId !== undefined && hiddenIds.has(this.selectedId);
     const markers = zoom >= SEPARATE_ZOOM
-      ? separateMarkers(this.pois, this.selectedId)
-      : clusterMarkers(this.pois, {
+      ? separateMarkers(pois, this.selectedId)
+      : clusterMarkers(pois, {
         project: this.projection(),
         // Rezerva je na číslo skupiny, ktoré presahuje ikonu.
         slot: { width: size + 12, height: size + 10 },
+        size,
         selectedId: this.selectedId,
         selectedSize,
       });
-    this.overlay.setProps({ layers: createResultLayers(markers, size, selectedSize, this.exaggeration) });
+    this.overlay.setProps({
+      layers: createResultLayers(markers, size, selectedSize, this.exaggeration, selectedHidden),
+    });
+    this.updateGuideposts(hiddenIds, markers);
+    this.updateLabels(markers, { zoom, size, selectedSize, selectedHidden, guideposts: this.ownGuideposts });
   }
 
   /** Rovnaká projekcia, akou deck.gl kreslí ikony. */
@@ -319,6 +512,8 @@ export class MapView {
       this.updateMinZoom();
       return;
     }
+    // Zastavenie preletu tiež ohlási koniec pohybu, preto musí byť pred čakaním naň.
+    this.map.stop();
     // Celé územie sa meria až s novým voľným miestom.
     this.map.once('moveend', () => this.updateMinZoom());
     if (animate) this.map.easeTo({ padding, duration: 250 });

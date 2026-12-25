@@ -8,6 +8,9 @@ export const DEM_MAX_ZOOM = 16;
 export const DEM_ATTRIBUTION =
   '<a href="https://mapterhorn.com/attribution">© Mapterhorn</a>, DMR 5.0 © ÚGKK SR';
 
+/** Stav dát OSM podľa hlavičky PBF (osmosis_replication_timestamp). Pri obnove dát prepísať ručne. */
+export const OSM_DATA_DATE = '2026-12-23';
+
 /** Turistické trasy pripravené skriptom etl/build_trails.py. */
 export const TRAILS_URL = dataUrl('sk_fatra_trails.geojson');
 /** Smerovníky pre podklad, pripravené skriptom etl/build_poi.py. */

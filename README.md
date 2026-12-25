@@ -49,6 +49,8 @@ Obce a osady pre hľadanie podľa miesta pripraví `etl/build_places.py`, výstu
 .\.venv\Scripts\python etl/build_places.py slovakia-latest.osm.pbf --bbox 18.58,48.76,19.34,49.27
 ```
 
+Po obnove dát prepíš dátum `OSM_DATA_DATE` v `src/map/config.ts`, appka ho ukazuje pri zdrojoch. Je to stav dát z hlavičky PBF (`osmosis_replication_timestamp`), nie deň stiahnutia.
+
 Kvalitu vstupných OSM dát vypíše `etl/check_osm.py` s rovnakými argumentmi.
 
 ## Spustenie appky
