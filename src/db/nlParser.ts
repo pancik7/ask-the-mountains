@@ -310,6 +310,14 @@ export const hasConditions = (filter: PoiFilter): boolean =>
   filter.categories.length > 0 || filter.regions.length > 0 || filter.name !== undefined
   || filter.near !== undefined || filter.minEle !== undefined || filter.maxEle !== undefined || filter.maxWaterM !== undefined;
 
+/** Zrušiteľné podmienky filtra. Kategórie majú vlastné tlačidlá, radenie výsledky neobmedzuje. */
+const RELEASABLE = ['name', 'near', 'minEle', 'maxEle', 'maxWaterM', 'drinkingOnly', 'publicOnly', 'limit'] as const;
+
+/** Či úprava filtra niektorú podmienku zrušila. */
+export const releasesCondition = (before: PoiFilter, after: PoiFilter): boolean =>
+  after.regions.length < before.regions.length
+  || RELEASABLE.some((key) => before[key] !== undefined && after[key] === undefined);
+
 const ORDER_BY: Record<SortOrder, string> = {
   ele_desc: 'ele_m DESC',
   ele_asc: 'ele_m ASC',

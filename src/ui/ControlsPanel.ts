@@ -1,7 +1,7 @@
 import chevronIcon from '../icons/chevron_left.svg?raw';
 import locationIcon from '../icons/location_searching.svg?raw';
 import tuneIcon from '../icons/tune.svg?raw';
-import { hasConditions } from '../db/nlParser';
+import { hasConditions, releasesCondition } from '../db/nlParser';
 import { OSM_DATA_DATE } from '../map/config';
 import { MARKER_URLS } from '../map/icons';
 import { CATEGORIES, REGIONS } from '../types';
@@ -131,6 +131,8 @@ export class ControlsPanel {
   private fromText = false;
   private readonly categories = el('div', { className: 'categories' });
   private filter: PoiFilter | undefined;
+  /** Zapnuté tlačidlá kategórií, aj keď ich určili len nájdené výsledky. */
+  private shownCategories: Category[] = [];
   private readonly unknown = el('p', { className: 'unknown', hidden: true });
   private readonly status = el('p', { className: 'status' });
   private readonly showAll = el('button', {
@@ -203,18 +205,24 @@ export class ControlsPanel {
     this.handlers.onText(text);
   }
 
-  /** Ručná zmena filtra. Po zrušení poslednej podmienky sa nesmie zobraziť všetko. */
+  /** Ručná zmena filtra. Po zrušení podmienky ostanú zapnuté kategórie, bez nich sa nesmie zobraziť všetko. */
   private edit(filter: PoiFilter): void {
     this.fromText = false;
+    if (!filter.categories.length && this.filter && releasesCondition(this.filter, filter)) {
+      filter = { ...filter, categories: this.shownCategories };
+    }
     const emptied = !hasConditions(filter) && this.filter !== undefined && hasConditions(this.filter);
     if (emptied) this.handlers.onNoCategory(filter);
     else this.handlers.onFilter(filter);
   }
 
+  /** Zruší otázku a všetky filtre, zapnuté kategórie ostanú. */
   private clearAll(): void {
     this.input.value = '';
     this.fromText = false;
-    this.handlers.onNoCategory({ categories: [], regions: [], sort: DEFAULT_SORT });
+    const filter: PoiFilter = { categories: this.shownCategories, regions: [], sort: DEFAULT_SORT };
+    if (filter.categories.length) this.handlers.onFilter(filter);
+    else this.handlers.onNoCategory(filter);
   }
 
   private setFiltersOpen(open: boolean): void {
@@ -280,7 +288,8 @@ export class ControlsPanel {
     const active = filter.categories.length > 0 || count > 0;
     const misunderstood = this.fromText && unknown.length > 0;
     this.heading.hidden = !this.fromText || !active;
-    this.clearButton.hidden = !active && !misunderstood;
+    // Samotné kategórie sa vypínajú ich tlačidlami.
+    this.clearButton.hidden = count === 0 && !misunderstood && !(active && this.input.value.trim());
     this.markEdited(!this.fromText && this.input.value.trim() !== '');
     this.unknown.hidden = !misunderstood;
     this.unknown.textContent =
@@ -374,6 +383,15 @@ export class ControlsPanel {
   }
 
   private renderCategories(filter: PoiFilter, active: Category[]): void {
+    this.shownCategories = active;
+    const toggleAll = el('button', {
+      type: 'button', className: 'toggle-all', textContent: active.length ? 'Vypnúť všetky' : 'Zapnúť všetky',
+    });
+    toggleAll.addEventListener('click', () => {
+      this.fromText = false;
+      if (active.length) this.handlers.onNoCategory({ ...filter, categories: [] });
+      else this.handlers.onFilter({ ...filter, categories: [...CATEGORIES] });
+    });
     this.categories.replaceChildren(...CATEGORIES.map((category) => {
       const pressed = active.includes(category);
       const button = el('button', { type: 'button' }, categoryIcon(category), CATEGORY_LABELS[category].many);
@@ -386,7 +404,7 @@ export class ControlsPanel {
         else this.handlers.onNoCategory({ ...filter, categories });
       });
       return button;
-    }));
+    }), toggleAll);
   }
 
   /** Štítky len tých podmienok, ktoré platia. Kliknutie podmienku zruší. */
