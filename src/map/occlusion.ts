@@ -13,26 +13,26 @@ export interface SightOptions {
   clearance: number;
   /** Nad touto výškou už žiadny terén nie je. */
   maxHeight: number;
+  /** Prvý krok od bodu v metroch. Ďalej sa kroky predlžujú, vzdialený terén stačí merať redšie. */
+  step: number;
 }
 
 /** Najvyšší bod územia má v dátach 1 709 m, toto je zaokrúhlené nahor. */
 export const AREA_MAX_ELEVATION = 1750;
 
 const METERS_PER_DEGREE = 111_320;
-/** Prvý krok od bodu v metroch. Ďalej sa kroky predlžujú, vzdialený terén stačí merať redšie. */
-const FIRST_STEP = 40;
 const STEP_GROWTH = 0.04;
 
 /** Či terén zakrýva spojnicu medzi bodom a kamerou. */
 export function isBehindTerrain(
-  point: Place, camera: Place, heightAt: HeightAt, { clearance, maxHeight }: SightOptions,
+  point: Place, camera: Place, heightAt: HeightAt, { clearance, maxHeight, step }: SightOptions,
 ): boolean {
   const east = (camera.lon - point.lon) * METERS_PER_DEGREE * Math.cos((point.lat * Math.PI) / 180);
   const north = (camera.lat - point.lat) * METERS_PER_DEGREE;
   const length = Math.hypot(east, north);
   // Bod môže byť v údajoch nižšie než vykreslený terén, nesmie zakryť sám seba.
   const start = Math.max(point.height, heightAt(point.lon, point.lat)) + clearance;
-  for (let distance = FIRST_STEP; distance < length; distance += Math.max(FIRST_STEP, distance * STEP_GROWTH)) {
+  for (let distance = step; distance < length; distance += Math.max(step, distance * STEP_GROWTH)) {
     const t = distance / length;
     const sight = start + (camera.height - start) * t;
     if (sight > maxHeight) return false;

@@ -41,10 +41,12 @@ const REDRAW_ZOOM_STEP = 0.5;
 const HIDDEN_INTERVAL_MS = 150;
 /** Tolerancia na hrane hrebeňa v pixeloch, najmenej však v metroch. */
 const CLEARANCE_PX = 2;
-const MIN_CLEARANCE_M = 15;
+const MIN_CLEARANCE_M = 5;
 /** Hustota mriežky výšok, pri oddialení stačí hrubšia. */
 const HEIGHT_CELL_PX = 4;
-const MIN_HEIGHT_CELL_M = 50;
+const MIN_HEIGHT_CELL_M = 25;
+/** Krok merania pri bode oproti rozostupu mriežky. */
+const SIGHT_STEP = 0.8;
 /** Koľko pixelov za okrajom obrazovky sa ešte zisťuje, či je bod za terénom. */
 const HIDDEN_MARGIN_PX = 200;
 /** Po načítaní dlaždíc terénu sa chvíľu čaká na ďalšie, výšky sa potom čítajú nanovo. */
@@ -159,6 +161,8 @@ export class MapView {
   private heightAt: HeightAt | undefined;
   /** Priblíženie, pre ktoré platí mriežka výšok. */
   private heightZoom = 0;
+  /** Rozostup mriežky výšok v metroch. */
+  private heightCell = MIN_HEIGHT_CELL_M;
   private hiddenTimer: number | undefined;
   private terrainTimer: number | undefined;
   /** Stále smerovníky z podkladu v poradí, v akom sú v súbore. */
@@ -345,9 +349,10 @@ export class MapView {
       this.heightZoom = Math.ceil(zoom);
       // MapLibre hľadá načítanú dlaždicu len smerom k hrubším, preto sa pýtame na jemnejšiu, než je na obrazovke.
       const tileZoom = Math.min(this.heightZoom + 2, DEM_MAX_ZOOM + 1);
+      this.heightCell = Math.max(MIN_HEIGHT_CELL_M, HEIGHT_CELL_PX * metersPerPixel(this.heightZoom, centerLat));
       this.heightAt = cachedHeights(
         (lon, lat) => terrain.getElevationForLngLatZoom(new LngLat(lon, lat), tileZoom),
-        Math.max(MIN_HEIGHT_CELL_M, HEIGHT_CELL_PX * metersPerPixel(this.heightZoom, centerLat)),
+        this.heightCell,
         AREA_BOUNDS,
       );
     }
@@ -357,6 +362,7 @@ export class MapView {
     const options = {
       clearance: Math.max(MIN_CLEARANCE_M, CLEARANCE_PX * metersPerPixel(zoom, centerLat)),
       maxHeight: AREA_MAX_ELEVATION * exaggeration,
+      step: SIGHT_STEP * this.heightCell,
     };
     const project = this.projection();
     const { clientWidth: width, clientHeight: height } = this.map.getContainer();
