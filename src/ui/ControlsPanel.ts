@@ -2,6 +2,7 @@ import chevronIcon from '../icons/chevron_left.svg?raw';
 import locationIcon from '../icons/location_searching.svg?raw';
 import tuneIcon from '../icons/tune.svg?raw';
 import { hasConditions } from '../db/nlParser';
+import { OSM_DATA_DATE } from '../map/config';
 import { MARKER_URLS } from '../map/icons';
 import { CATEGORIES, REGIONS } from '../types';
 import type {
@@ -21,15 +22,23 @@ const CATEGORY_LABELS: Record<Category, { many: string; one: string; unnamed: st
 /** Prístup a pitnosť z OSM. Chýbajúci údaj sa priznáva, neznamená „áno“. */
 const ACCESS_LABELS = { yes: 'verejná', permit: 'len na povolenie', private: 'súkromná', no: 'neprístupná' };
 const DRINKING_LABELS = { yes: 'pitný podľa OSM', conditional: 'pitný s podmienkou', no: 'nepitný' };
+/** Farba štítka podľa hodnoty, bez údaja ostáva sivý. */
+const BADGE_CLASSES = { yes: 'badge ok', permit: 'badge limited', conditional: 'badge limited', private: 'badge warn', no: 'badge warn' };
 
-function poiNotice(poi: Poi): { text: string; warn: boolean } | undefined {
+function poiBadge(poi: Poi): HTMLElement | undefined {
   if (poi.category === 'hut' || poi.category === 'wilderness_hut') {
     const { access } = poi;
-    return { text: access ? ACCESS_LABELS[access] : 'prístup neuvedený', warn: access === 'private' || access === 'no' };
+    return el('span', {
+      className: access ? BADGE_CLASSES[access] : 'badge',
+      textContent: access ? ACCESS_LABELS[access] : 'prístup neuvedený',
+    });
   }
   if (poi.category === 'spring') {
     const { drinking_water: drinking } = poi;
-    return { text: drinking ? DRINKING_LABELS[drinking] : 'pitnosť neuvedená', warn: drinking === 'no' };
+    return el('span', {
+      className: drinking ? BADGE_CLASSES[drinking] : 'badge',
+      textContent: drinking ? DRINKING_LABELS[drinking] : 'pitnosť neuvedená',
+    });
   }
   return undefined;
 }
@@ -313,7 +322,7 @@ export class ControlsPanel {
         ? `pitný prameň ${meters.format(poi.dist_drinking_m)} m`
         : `prameň ${meters.format(poi.dist_water_m)} m`);
     }
-    const notice = poiNotice(poi);
+    const badge = poiBadge(poi);
     if (poi.dist_place_m !== undefined && this.filter?.near) {
       details.push(`${this.filter.near.name} ${distance(poi.dist_place_m)}`);
     }
@@ -328,7 +337,7 @@ export class ControlsPanel {
         el('span', { className: 'result-title' }, el('strong', { textContent: poiName(poi) }), elevation),
         // Riadok sa láme len medzi údajmi, nie vnútri nich.
         el('small', {},
-          ...(notice ? [el('span', { className: notice.warn ? 'warn' : '', textContent: `${notice.text} ·` }), ' '] : []),
+          ...(badge ? [badge, ' '] : []),
           ...details.flatMap((text, i) =>
             [el('span', { textContent: i < details.length - 1 ? `${text} ·` : text }), ' '])),
         ...(poi.guidepost_names ? [el('small', { className: 'result-guidepost' },
@@ -470,7 +479,9 @@ export class ControlsPanel {
 
   private attribution(): HTMLElement {
     const link = (href: string, textContent: string) => el('a', { href, textContent });
+    const date = new Date(OSM_DATA_DATE).toLocaleDateString('sk-SK', { timeZone: 'UTC' });
     return el('footer', {},
+      el('div', {}, el('span', { className: 'badge', textContent: `Dáta OSM k ${date}` })),
       'Dáta © ', link('https://www.openstreetmap.org/copyright', 'prispievatelia OpenStreetMap'),
       ' · Výšky ', link('https://mapterhorn.com/attribution', 'Mapterhorn'), ', DMR 5.0 © ÚGKK SR · Podklad ', link('https://openfreemap.org/', 'OpenFreeMap'),
       ' © ', link('https://openmaptiles.org/', 'OpenMapTiles'));

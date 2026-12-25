@@ -186,11 +186,26 @@ summary { cursor: pointer; }
 .results small { display: block; color: var(--muted); }
 .results small span { white-space: nowrap; }
 .results .result-guidepost { display: flex; align-items: center; gap: 5px; margin-top: 2px; overflow-wrap: anywhere; }
-.results small .warn { color: #b3261e; font-weight: 600; }
 .elevation { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .category-icon { flex: none; width: 26px; height: 26px; }
 .result-guidepost .category-icon { width: 16px; height: 16px; }
+
+/* Štítok s údajom, na rozdiel od .chip sa naň nekliká. */
+.badge {
+  display: inline-block;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.badge.ok { border-color: #a9d3ac; background: #e6f4e7; color: #1b5e20; }
+.badge.limited { border-color: #efc27d; background: #fdf0d8; color: #7a4100; }
+.badge.warn { border-color: #efb1ac; background: #fdeae8; color: #b3261e; }
 
 /* Farba je rovnaká ako pri ikonách ostatných tlačidiel. */
 .mode-control button { color: #333; font: 700 13px/1 system-ui, sans-serif; }
@@ -233,6 +248,7 @@ summary { cursor: pointer; }
 .map-controls input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 
 footer { margin-top: 24px; color: var(--muted); font-size: 0.8rem; }
+footer .badge { margin-bottom: 6px; }
 a { color: inherit; }
 
 @media (max-width: 700px) {
