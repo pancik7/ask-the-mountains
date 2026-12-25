@@ -43,21 +43,32 @@ export function isBehindTerrain(
   return false;
 }
 
+/** O koľko stupňov mriežka presahuje územie, aby pokryla aj terén medzi krajnými bodmi a kamerou. */
+const GRID_MARGIN = 0.1;
+
 /**
  * Zapamätá si výšky v mriežke a medzi nimi dopočítava, zdroj výšok je na tisíce bodov pomalý.
  * @param cellSize rozostup mriežky v metroch, v smere východ–západ je na Slovensku o tretinu hustejšia
+ * @param area juhozápad a severovýchod územia, mimo neho sa výšky čítajú vždy nanovo
  */
-export function cachedHeights(source: HeightAt, cellSize: number): HeightAt {
+export function cachedHeights(
+  source: HeightAt, cellSize: number, [[west, south], [east, north]]: [[number, number], [number, number]],
+): HeightAt {
   const perDegree = METERS_PER_DEGREE / cellSize;
-  const known = new Map<number, number>();
+  const left = Math.floor((west - GRID_MARGIN) * perDegree);
+  const bottom = Math.floor((south - GRID_MARGIN) * perDegree);
+  const columns = Math.ceil((east + GRID_MARGIN) * perDegree) - left + 1;
+  const rows = Math.ceil((north + GRID_MARGIN) * perDegree) - bottom + 1;
+  // Pole je pri státisícoch čítaní na jeden prepočet výrazne rýchlejšie než Map. NaN = ešte neprečítané.
+  const known = new Float32Array(columns * rows).fill(NaN);
   const cell = (x: number, y: number) => {
-    const key = x * 1_000_000 + y;
-    let height = known.get(key);
-    if (height === undefined) {
-      height = source(x / perDegree, y / perDegree);
-      known.set(key, height);
-    }
-    return height;
+    const column = x - left;
+    const row = y - bottom;
+    if (column < 0 || row < 0 || column >= columns || row >= rows) return source(x / perDegree, y / perDegree);
+    const index = row * columns + column;
+    const height = known[index];
+    if (!Number.isNaN(height)) return height;
+    return (known[index] = source(x / perDegree, y / perDegree));
   };
   return (lon, lat) => {
     const gridX = lon * perDegree;

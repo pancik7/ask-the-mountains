@@ -17,11 +17,23 @@ export interface PoiDatabase {
 
 /** Spustí DuckDB vo workeri, načíta Parquet a vráti funkciu na dotazy nad `poi`. */
 export async function openPoiDatabase(): Promise<PoiDatabase> {
+  const worker = new Worker(workerUrl);
+  // DuckDB pád workera len vypíše a jeho sľuby ostanú navždy nevybavené.
+  const crashed = new Promise<never>((_, reject) => {
+    worker.addEventListener('error', (event) => reject(new Error(`DuckDB zlyhala: ${event.message}`)));
+  });
+  // Pád medzi dotazmi ohlási až ďalší dotaz.
+  crashed.catch(() => {});
+  const database = await Promise.race([startDatabase(worker), crashed]);
+  return { ...database, runQuery: (query) => Promise.race([database.runQuery(query), crashed]) };
+}
+
+async function startDatabase(worker: Worker): Promise<PoiDatabase> {
   const [response, settlements, db] = await Promise.all([
     fetch(publicUrl('data/sk_fatra_poi.parquet')),
     fetch(publicUrl('data/sk_fatra_places.json')),
     (async () => {
-      const instance = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(workerUrl));
+      const instance = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
       await instance.instantiate(wasmUrl);
       return instance;
     })(),

@@ -43,6 +43,8 @@ const byZoom = (...stops: (number | ExpressionSpecification)[]) =>
 
 /** Obrázok má dvojnásobné rozlíšenie, na mape je symbol polovičný. */
 const GUIDEPOST_PX = 40;
+/** Od tohto priblíženia vidno stále smerovníky. */
+export const GUIDEPOST_MIN_ZOOM = 13;
 
 /** Názov smerovníka je rovnaký v podklade aj pri smerovníku vo výsledkoch. */
 const GUIDEPOST_NAME = {
@@ -158,7 +160,7 @@ function addLayers(map: MapLibreMap): void {
     id: 'atm-guideposts',
     type: 'symbol',
     source: 'guideposts',
-    minzoom: 13,
+    minzoom: GUIDEPOST_MIN_ZOOM,
     layout: {
       // Na svojom bode stojí päta stĺpika. Pri prekrytí sa kreslí len jeden smerovník.
       'icon-anchor': 'bottom',
@@ -174,7 +176,7 @@ function addLayers(map: MapLibreMap): void {
     id: 'atm-guidepost-names',
     type: 'symbol',
     source: 'guideposts',
-    minzoom: 13,
+    minzoom: GUIDEPOST_MIN_ZOOM,
     filter: ['in', ['id'], ['literal', []]],
     layout: { ...GUIDEPOST_NAME, 'text-offset': [0, 1.5] },
     paint: { 'text-halo-width': 1.2 },

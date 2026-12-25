@@ -30,6 +30,8 @@ body {
   inset: 12px auto 12px 12px;
   width: 400px;
   overflow-y: auto;
+  /* Potiahnutie nadol na začiatku zoznamu by na mobile obnovilo stránku. */
+  overscroll-behavior: contain;
   padding: 0 18px 18px;
   scroll-padding-top: 72px;
   border-radius: 10px;

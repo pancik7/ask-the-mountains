@@ -147,7 +147,7 @@ async function startMap(): Promise<void> {
   try {
     const { MapView } = await import('./map/mapView');
     mapView = new MapView(panel.mapElement, panel.panelElement, {
-      onSelect: select, onError: fail, describe: describePois,
+      onSelect: select, onError: fail, onRecovered: () => panel.clearMapNotice(), describe: describePois,
     });
     if (results.length) {
       drawResults();

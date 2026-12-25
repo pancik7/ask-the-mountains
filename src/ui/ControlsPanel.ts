@@ -139,6 +139,10 @@ export class ControlsPanel {
   private readonly mapNotice = el('p', { className: 'status error', hidden: true });
   private readonly results = el('ol', { className: 'results' });
   private readonly rows = new Map<string, HTMLLIElement>();
+  /** Vybraný bod z mapy, ktorý v skrátenom zozname nie je a stojí navrchu. */
+  private extraId: string | undefined;
+  /** Bod vybraný pri zbalenom paneli, po rozbalení sa k nemu zoznam posunie. */
+  private scrollToId: string | undefined;
 
   constructor(root: HTMLElement, private readonly handlers: PanelHandlers) {
     this.status.setAttribute('role', 'status');
@@ -151,7 +155,8 @@ export class ControlsPanel {
     const form = el('form', { className: 'ask' }, this.input, submit);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      this.ask(this.input.value);
+      // Prázdna otázka by zobrazila všetky body.
+      if (this.input.value.trim()) this.ask(this.input.value);
     });
     // Rozpísaná veta je nová otázka, nie upravená stará.
     this.input.addEventListener('input', () => this.markEdited(false));
@@ -229,7 +234,11 @@ export class ControlsPanel {
     const setCollapsed = (collapsed: boolean) => {
       if (collapsed) scrollTop = this.panelElement.scrollTop;
       this.panelElement.classList.toggle('collapsed', collapsed);
-      if (!collapsed) this.panelElement.scrollTop = scrollTop;
+      if (!collapsed) {
+        this.panelElement.scrollTop = scrollTop;
+        if (this.scrollToId) this.rows.get(this.scrollToId)?.scrollIntoView({ block: 'nearest' });
+        this.scrollToId = undefined;
+      }
       const title = collapsed ? 'Rozbaliť panel' : 'Zbaliť panel';
       button.title = title;
       button.setAttribute('aria-label', title);
@@ -245,6 +254,10 @@ export class ControlsPanel {
   setMapNotice(text: string): void {
     this.mapNotice.hidden = false;
     this.mapNotice.textContent = text;
+  }
+
+  clearMapNotice(): void {
+    this.mapNotice.hidden = true;
   }
 
   setReady(ready: boolean): void {
@@ -278,6 +291,7 @@ export class ControlsPanel {
     this.showAll.hidden = true;
     this.examples.hidden = false;
     this.rows.clear();
+    this.extraId = undefined;
     this.results.replaceChildren();
   }
 
@@ -302,13 +316,22 @@ export class ControlsPanel {
 
   showSelected(poi: Poi): void {
     this.markSelected(poi);
-    this.rows.get(poi.id)!.scrollIntoView({ block: 'nearest' });
+    if (this.panelElement.classList.contains('collapsed')) this.scrollToId = poi.id;
+    else this.rows.get(poi.id)!.scrollIntoView({ block: 'nearest' });
   }
 
   /** Označí výsledok bez posunutia panela, bez výsledku označenie zruší. */
   markSelected(poi: Poi | undefined): void {
     // Bod z mapy nemusí byť v skrátenom zozname, vtedy ho pridáme navrch.
-    if (poi && !this.rows.has(poi.id)) this.results.prepend(this.resultRow(poi));
+    if (this.extraId !== undefined && this.extraId !== poi?.id) {
+      this.rows.get(this.extraId)?.remove();
+      this.rows.delete(this.extraId);
+      this.extraId = undefined;
+    }
+    if (poi && !this.rows.has(poi.id)) {
+      this.results.prepend(this.resultRow(poi));
+      this.extraId = poi.id;
+    }
     for (const [id, row] of this.rows) {
       row.firstElementChild!.setAttribute('aria-pressed', String(id === poi?.id));
     }
