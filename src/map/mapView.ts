@@ -9,8 +9,8 @@ import {
   AREA_BOUNDS, DEM_MAX_ZOOM, FLAT_MEDIA, GUIDEPOSTS_URL, MAX_PITCH, PITCH, SELECTED_ZOOM, TERRAIN_EXAGGERATION,
 } from './config';
 import { createResultLayers } from './deckLayers';
-import { labelFeatures, matchGuideposts } from './labels';
-import type { Guidepost, GuidepostMatch, LabelOptions } from './labels';
+import { isMovedGuidepost, labelFeatures, matchGuideposts } from './labels';
+import type { Guidepost, GuidepostMatch, GuidepostProperties, LabelOptions } from './labels';
 import { AREA_MAX_ELEVATION, cachedHeights, isBehindTerrain } from './occlusion';
 import type { HeightAt } from './occlusion';
 import { createTerrainMap, GUIDEPOST_MIN_ZOOM } from './terrainStyle';
@@ -53,8 +53,8 @@ const TERRAIN_SETTLE_MS = 400;
 const metersPerPixel = (zoom: number, lat: number) =>
   (40_075_016 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** zoom);
 
-/** Ikony majú 18 px pri pohľade na celé územie a 30 px zblízka. */
-const iconSize = (zoom: number) => 18 + 12 * Math.min(Math.max((zoom - 9) / 5, 0), 1);
+/** Ikony majú 18 px pri pohľade na celé územie a 24 px zblízka. */
+const iconSize = (zoom: number) => 18 + 6 * Math.min(Math.max((zoom - 9) / 5, 0), 1);
 
 const boundsOf = (pois: Poi[]) =>
   pois.reduce((box, poi) => box.extend([poi.lon, poi.lat]), new LngLatBounds());
@@ -164,6 +164,8 @@ export class MapView {
   /** Stále smerovníky z podkladu v poradí, v akom sú v súbore. */
   private guideposts: Guidepost[] = [];
   private match: GuidepostMatch = { hosted: [], own: new Map(), hostIds: new Set() };
+  /** Smerovníky, ktoré sú samy výsledkom, podľa id výsledku. */
+  private ownGuideposts = new Map<string, GuidepostProperties>();
   private guidepostKey = '';
   private labelKey = '';
   /** 2D: pohľad zhora bez terénu, všetko leží v nulovej výške. */
@@ -278,16 +280,19 @@ export class MapView {
   /** Spáruje výsledky so stálymi smerovníkmi. Bod so smerovníkom dostane štítok. */
   private matchGuideposts(): void {
     this.match = matchGuideposts(this.guideposts, this.results);
+    this.ownGuideposts = new Map([...this.match.own].map(([index, id]) => [id, this.guideposts[index].properties]));
     this.pois = this.results.map((poi) =>
       (!poi.has_guidepost && this.match.hostIds.has(poi.id) ? { ...poi, has_guidepost: true } : poi));
   }
 
   /** V podklade ostanú len smerovníky, ktoré neukazujú výsledky. Za terénom zmizne ikona aj názov. */
-  private updateGuideposts(hiddenIds: Set<string>): void {
+  private updateGuideposts(hiddenIds: Set<string>, markers: Marker[]): void {
     // Zmena filtra prekreslí celý terén, preto len keď smerovníky vidno a keď sa naozaj zmenili.
     if (this.drawnZoom < GUIDEPOST_MIN_ZOOM || !this.map.getLayer('atm-guidepost-names')) return;
+    // Názov odsunutého smerovníka je medzi názvami výsledkov.
+    const moved = new Set(markers.filter(isMovedGuidepost).map(({ pois }) => pois[0].id));
     const named = [...this.match.own]
-      .filter(([, id]) => !hiddenIds.has(id) && id !== this.selectedId).map(([index]) => index);
+      .filter(([, id]) => !hiddenIds.has(id) && !moved.has(id) && id !== this.selectedId).map(([index]) => index);
     const shown = [...this.match.hosted, ...this.match.own.keys()];
     const key = `${shown}|${named}`;
     if (key === this.guidepostKey) return;
@@ -372,20 +377,21 @@ export class MapView {
     const pois = this.pois.filter((poi) => !this.hidden.has(poi) || poi.id === this.selectedId);
     const hiddenIds = new Set([...this.hidden].map((poi) => poi.id));
     const selectedHidden = this.selectedId !== undefined && hiddenIds.has(this.selectedId);
-    this.updateGuideposts(hiddenIds);
     const markers = zoom >= SEPARATE_ZOOM
       ? separateMarkers(pois, this.selectedId)
       : clusterMarkers(pois, {
         project: this.projection(),
         // Rezerva je na číslo skupiny, ktoré presahuje ikonu.
         slot: { width: size + 12, height: size + 10 },
+        size,
         selectedId: this.selectedId,
         selectedSize,
       });
     this.overlay.setProps({
       layers: createResultLayers(markers, size, selectedSize, this.exaggeration, selectedHidden),
     });
-    this.updateLabels(markers, { zoom, size, selectedSize, selectedHidden });
+    this.updateGuideposts(hiddenIds, markers);
+    this.updateLabels(markers, { zoom, size, selectedSize, selectedHidden, guideposts: this.ownGuideposts });
   }
 
   /** Rovnaká projekcia, akou deck.gl kreslí ikony. */

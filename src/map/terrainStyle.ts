@@ -7,7 +7,7 @@ import {
   AREA_BOUNDS, AREA_URL, BASEMAP_STYLE_URL, DEM_ATTRIBUTION, DEM_MAX_ZOOM, DEM_TILES_URL, DEM_TILE_SIZE, GUIDEPOSTS_URL,
   MAX_PITCH, PITCH, TERRAIN_EXAGGERATION, TRAILS_URL,
 } from './config';
-import { LABEL_FONT_SIZE, LABEL_OFFSET } from './labels';
+import { LABEL_FONT_SIZE, labelOffset } from './labels';
 import { DEFAULT_THEME, LAYER_GROUPS, THEMES } from './themes';
 import type { LayerGroup, MapTheme } from './themes';
 
@@ -46,11 +46,13 @@ const GUIDEPOST_PX = 40;
 /** Od tohto priblíženia vidno stále smerovníky. */
 export const GUIDEPOST_MIN_ZOOM = 13;
 
+const GUIDEPOST_FONT_SIZE = 11;
+
 /** Názov smerovníka je rovnaký v podklade aj pri smerovníku vo výsledkoch. */
 const GUIDEPOST_NAME = {
   'text-field': ['step', ['zoom'], '', 14, ['concat', ['get', 'name'], '\n', ['get', 'ele'], ' m']],
   'text-font': ['Noto Sans Regular'],
-  'text-size': 11,
+  'text-size': GUIDEPOST_FONT_SIZE,
   'text-anchor': 'top',
 } satisfies SymbolLayerSpecification['layout'];
 
@@ -178,22 +180,33 @@ function addLayers(map: MapLibreMap): void {
     source: 'guideposts',
     minzoom: GUIDEPOST_MIN_ZOOM,
     filter: ['in', ['id'], ['literal', []]],
-    layout: { ...GUIDEPOST_NAME, 'text-offset': [0, 1.5] },
+    layout: { ...GUIDEPOST_NAME, 'text-offset': [0, 1.3] },
     paint: { 'text-halo-width': 1.2 },
   });
 
   // Názvy výsledkov dopĺňa MapView. Posledná vrstva má pri prekrytí prednosť pred podkladom.
   map.addSource('result-labels', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  // Smerovník, ktorého ikonu odsunuli susedné body, má názov pod ňou a nie na svojom mieste.
+  map.addLayer({
+    id: 'atm-moved-guidepost-names',
+    type: 'symbol',
+    source: 'result-labels',
+    minzoom: GUIDEPOST_MIN_ZOOM,
+    filter: ['has', 'ele'],
+    layout: { ...GUIDEPOST_NAME, 'text-offset': labelOffset(GUIDEPOST_FONT_SIZE) },
+    paint: { 'text-halo-width': 1.2 },
+  });
   map.addLayer({
     id: 'atm-result-labels',
     type: 'symbol',
     source: 'result-labels',
+    filter: ['!', ['has', 'ele']],
     layout: {
       'text-field': ['get', 'name'],
       'text-font': ['Noto Sans Bold'],
       'text-size': LABEL_FONT_SIZE,
       'text-anchor': ['case', ['get', 'selected'], 'bottom', 'top'],
-      'text-offset': LABEL_OFFSET,
+      'text-offset': labelOffset(LABEL_FONT_SIZE),
       'symbol-sort-key': ['get', 'order'],
     },
     paint: { 'text-halo-width': 1.5, 'text-opacity': ['case', ['get', 'dimmed'], 0.4, 1] },
@@ -275,7 +288,7 @@ function themePainter(map: MapLibreMap): (theme: MapTheme) => void {
     paint('atm-trails', 'line-color', ['match', ['get', 'c'], ...Object.entries(marked).flat(), other]);
     paint('atm-trails-casing', 'line-color', theme.trailCasing);
 
-    for (const id of ['atm-guideposts', 'atm-guidepost-names']) {
+    for (const id of ['atm-guideposts', 'atm-guidepost-names', 'atm-moved-guidepost-names']) {
       paint(id, 'text-color', theme.guidepost.color);
       paint(id, 'text-halo-color', theme.guidepost.halo);
     }

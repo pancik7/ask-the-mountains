@@ -31,6 +31,8 @@ const RANK_STEP = 10_000;
 
 export interface LabelProperties {
   name: string;
+  /** Len smerovník: názov s výškou kreslí vrstva atm-moved-guidepost-names. */
+  ele?: number;
   /** Menšie číslo sa umiestni skôr. */
   order: number;
   /** Posun od bodu v pixeloch. */
@@ -46,28 +48,37 @@ export interface LabelOptions {
   size: number;
   selectedSize: number;
   selectedHidden: boolean;
+  /** Smerovníky z podkladu podľa id výsledku, majú rovnaký text ako v podklade. */
+  guideposts: ReadonlyMap<string, GuidepostProperties>;
 }
+
+/** Samostatný smerovník, ktorého ikonu susedné body odsunuli z jeho miesta. */
+export const isMovedGuidepost = ({ category, pois, anchor, offset: [x, y], selected }: Marker): boolean =>
+  category === 'guidepost' && pois.length === 1 && !selected && (x !== 0 || y !== 0 || anchor !== pois[0]);
 
 /**
  * Názvy samostatných bodov, skupiny ostávajú bez popisu. Smerovník má vo výsledkoch rovnaký názov
- * ako v podklade, ten kreslí vrstva atm-guidepost-names. Vlastný má, len keď je vybraný.
+ * ako v podklade, ten kreslí vrstva atm-guidepost-names. Vlastný má, len keď je vybraný alebo odsunutý.
  */
 export function labelFeatures(
-  markers: Marker[], { zoom, size, selectedSize, selectedHidden }: LabelOptions,
+  markers: Marker[], { zoom, size, selectedSize, selectedHidden, guideposts }: LabelOptions,
 ): GeoJSON.FeatureCollection<GeoJSON.Point, LabelProperties> {
   const features: GeoJSON.Feature<GeoJSON.Point, LabelProperties>[] = [];
   for (const marker of markers) {
-    const { pois, offset: [x, y], selected } = marker;
+    const { pois, anchor, offset: [x, y], selected } = marker;
     const [poi] = pois;
-    const name = poi.name ?? poi.guidepost_names;
-    if (pois.length > 1 || !name || (poi.category === 'guidepost' && !selected)) continue;
+    const guidepost = isMovedGuidepost(marker) ? guideposts.get(poi.id) : undefined;
+    const name = guidepost?.name ?? poi.name ?? poi.guidepost_names;
+    if (pois.length > 1 || !name || (poi.category === 'guidepost' && !selected && !guidepost)) continue;
     const rank = RULES.findIndex((rule) => rule.matches(poi));
     if (!selected && zoom < RULES[rank].minZoom) continue;
     features.push({
       type: 'Feature',
-      geometry: { type: 'Point', coordinates: [poi.lon, poi.lat] },
+      // Posun sa meria od miesta, okolo ktorého stoja ikony, nie od samotného bodu.
+      geometry: { type: 'Point', coordinates: [anchor.lon, anchor.lat] },
       properties: {
         name,
+        ...(guidepost && { ele: guidepost.ele }),
         order: selected ? -RANK_STEP : rank * RANK_STEP - poi.ele_m,
         dx: x,
         // Pod vybranou ikonou stoja skupiny z jej okolia, preto má názov nad sebou.
@@ -82,13 +93,18 @@ export function labelFeatures(
 
 /** Výraz zloží posun z dvoch čísel, pole vo vlastnostiach bodu sa do štýlu neprenesie spoľahlivo. */
 const MAX_OFFSET_PX = 500;
-const MAX_OFFSET_EM = MAX_OFFSET_PX / LABEL_FONT_SIZE;
-const alongY = (x: number): ExpressionSpecification => ['interpolate', ['linear'], ['get', 'dy'],
-  -MAX_OFFSET_PX, ['literal', [x, -MAX_OFFSET_EM]], MAX_OFFSET_PX, ['literal', [x, MAX_OFFSET_EM]]];
-export const LABEL_OFFSET: ExpressionSpecification = ['interpolate', ['linear'], ['get', 'dx'],
-  -MAX_OFFSET_PX, alongY(-MAX_OFFSET_EM), MAX_OFFSET_PX, alongY(MAX_OFFSET_EM)];
+export function labelOffset(fontSize: number): ExpressionSpecification {
+  const max = MAX_OFFSET_PX / fontSize;
+  const alongY = (x: number): ExpressionSpecification => ['interpolate', ['linear'], ['get', 'dy'],
+    -MAX_OFFSET_PX, ['literal', [x, -max]], MAX_OFFSET_PX, ['literal', [x, max]]];
+  return ['interpolate', ['linear'], ['get', 'dx'], -MAX_OFFSET_PX, alongY(-max), MAX_OFFSET_PX, alongY(max)];
+}
 
-export type Guidepost = GeoJSON.Feature<GeoJSON.Point, { name: string }>;
+export interface GuidepostProperties {
+  name: string;
+  ele: number;
+}
+export type Guidepost = GeoJSON.Feature<GeoJSON.Point, GuidepostProperties>;
 
 /** ETL priradí smerovník k bodu do tejto vzdialenosti, rezerva je na zaokrúhlené súradnice. */
 const HOST_DISTANCE_M = 155;
