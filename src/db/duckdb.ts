@@ -15,12 +15,15 @@ export interface PoiDatabase {
   places: Place[];
 }
 
+/** Worker s databázou spadol, pomôže len obnovenie stránky. */
+export class DatabaseCrash extends Error {}
+
 /** Spustí DuckDB vo workeri, načíta Parquet a vráti funkciu na dotazy nad `poi`. */
 export async function openPoiDatabase(): Promise<PoiDatabase> {
   const worker = new Worker(workerUrl);
   // DuckDB pád workera len vypíše a jeho sľuby ostanú navždy nevybavené.
   const crashed = new Promise<never>((_, reject) => {
-    worker.addEventListener('error', (event) => reject(new Error(`DuckDB zlyhala: ${event.message}`)));
+    worker.addEventListener('error', (event) => reject(new DatabaseCrash(`DuckDB zlyhala: ${event.message}`)));
   });
   // Pád medzi dotazmi ohlási až ďalší dotaz.
   crashed.catch(() => {});

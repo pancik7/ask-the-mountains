@@ -1,5 +1,5 @@
 import './style.css';
-import { openPoiDatabase } from './db/duckdb';
+import { DatabaseCrash, openPoiDatabase } from './db/duckdb';
 import type { RunQuery } from './db/duckdb';
 import {
   compileFilterToSql, findPlace, hasConditions, indexNames, indexPlaces, parseQuery,
@@ -121,7 +121,8 @@ async function search(parsed: ParseResult): Promise<void> {
     console.error(error);
     panel.clearResults();
     setResults([]);
-    panel.setStatus('Dotaz zlyhal. Skús ho upraviť.', true);
+    panel.setStatus(error instanceof DatabaseCrash
+      ? 'Databáza prestala fungovať. Obnov stránku.' : 'Dotaz zlyhal. Skús ho upraviť.', true);
   }
 }
 
