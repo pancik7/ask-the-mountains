@@ -150,12 +150,13 @@ function addLayers(map: MapLibreMap): void {
     source: 'guideposts',
     minzoom: 13,
     layout: {
-      'icon-allow-overlap': true,
+      // Na svojom bode stojí päta stĺpika. Pri prekrytí sa kreslí len jeden smerovník.
+      'icon-anchor': 'bottom',
       'text-field': ['step', ['zoom'], '', 14, ['concat', ['get', 'name'], '\n', ['get', 'ele'], ' m']],
       'text-font': ['Noto Sans Regular'],
       'text-size': 11,
       'text-anchor': 'top',
-      'text-offset': [0, 0.9],
+      'text-offset': [0, 0.1],
       'text-optional': true,
     },
     paint: { 'text-halo-width': 1.2 },
