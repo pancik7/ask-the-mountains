@@ -210,12 +210,21 @@ export class MapView {
   private setFlat(flat: boolean): void {
     this.flat = flat;
     this.draw();
-    if (!flat) this.map.setMaxPitch(MAX_PITCH);
-    // Až po narovnaní, inak by mapa skočila. V 2D sa potom nedá nakloniť.
-    this.map.once('moveend', () => {
-      if (this.flat) this.map.setMaxPitch(0);
+    if (flat) {
+      // Až po narovnaní, inak by mapa skočila. V 2D sa potom nedá nakloniť.
+      this.map.once('moveend', () => {
+        if (this.flat) this.map.setMaxPitch(0);
+      });
+      this.map.easeTo({ pitch: this.pitch });
+      return;
+    }
+    this.map.setMaxPitch(MAX_PITCH);
+    // MapLibre 5.24 po prelete už neupravuje výšku stredu podľa terénu. Koniec pohybu s freezeElevation to obnoví.
+    this.map.easeTo({ duration: 0, freezeElevation: true });
+    // Kým terén nie je načítaný, má výšku 0 a po naklonení by kamera skončila v hore.
+    this.map.once('idle', () => {
+      if (!this.flat) this.map.easeTo({ pitch: this.pitch });
     });
-    this.map.easeTo({ pitch: this.pitch });
   }
 
   show(pois: Poi[], selectedId: string | undefined): void {
