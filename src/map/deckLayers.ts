@@ -9,18 +9,23 @@ const COUNT_FONT_SIZE = 11;
 const BADGE_SCALE = 0.6;
 const BADGE_SHIFT = 0.42;
 
-/** Ikony vidno aj cez terén, inak by výsledky za hrebeňom zmizli. */
+/** Terén by ikonu odrezal, preto sa celé body za terénom vynechávajú už v MapView. */
 const parameters = { depthCompare: 'always' } as const;
+
+const HIDDEN_ALPHA = 0.4 * 255;
 
 /**
  * @param size priemer ikony v pixeloch
  * @param exaggeration násobok výšky bodov, 0 v 2D
+ * @param selectedHidden vybraný bod je za terénom, preto je stlmený
  */
 export function createResultLayers(
-  markers: Marker[], size: number, selectedSize: number, exaggeration: number,
+  markers: Marker[], size: number, selectedSize: number, exaggeration: number, selectedHidden: boolean,
 ): Layer[] {
   const position = ({ anchor }: Marker): [number, number, number] =>
     [anchor.lon, anchor.lat, anchor.ele_m * exaggeration];
+  const color = ({ selected }: Marker): [number, number, number, number] =>
+    [0, 0, 0, selected && selectedHidden ? HIDDEN_ALPHA : 255];
   return [
     new IconLayer<Marker>({
       id: 'results',
@@ -35,6 +40,7 @@ export function createResultLayers(
         height: ICON_SIZE,
       }),
       getSize: (marker) => (marker.selected ? selectedSize : size),
+      getColor: color,
       parameters,
     }),
     new IconLayer<Marker>({
@@ -48,6 +54,7 @@ export function createResultLayers(
       },
       getIcon: () => ({ url: MARKER_URLS.guidepost, width: ICON_SIZE, height: ICON_SIZE }),
       getSize: ({ selected }) => (selected ? selectedSize : size) * BADGE_SCALE,
+      getColor: color,
       parameters,
     }),
     new TextLayer<Marker>({

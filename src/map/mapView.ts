@@ -1,12 +1,16 @@
 import { WebMercatorViewport } from '@deck.gl/core';
 import { MapboxOverlay } from '@deck.gl/mapbox';
-import { LngLatBounds } from 'maplibre-gl';
+import { LngLat, LngLatBounds } from 'maplibre-gl';
 import type { LngLatLike, Map as MapLibreMap } from 'maplibre-gl';
 import type { Poi } from '../types';
 import { clusterMarkers, separateMarkers } from './cluster';
 import type { Marker, ScreenPoint } from './cluster';
-import { AREA_BOUNDS, FLAT_MEDIA, MAX_PITCH, PITCH, SELECTED_ZOOM, TERRAIN_EXAGGERATION } from './config';
+import {
+  AREA_BOUNDS, DEM_MAX_ZOOM, FLAT_MEDIA, MAX_PITCH, PITCH, SELECTED_ZOOM, TERRAIN_EXAGGERATION,
+} from './config';
 import { createResultLayers } from './deckLayers';
+import { AREA_MAX_ELEVATION, cachedHeights, isBehindTerrain } from './occlusion';
+import type { HeightAt } from './occlusion';
 import { createTerrainMap } from './terrainStyle';
 import type { ZoomLimits } from './terrainStyle';
 
@@ -29,6 +33,21 @@ const SELECTED_SCALE = 1.5;
 const ZOOM_OUT_RESERVE = 0.1;
 /** Pri približovaní sa skupiny prepočítajú aj počas pohybu, vždy po takejto zmene. */
 const REDRAW_ZOOM_STEP = 0.5;
+/** Ako často sa počas pohybu zisťuje, ktoré body sú za terénom. */
+const HIDDEN_INTERVAL_MS = 150;
+/** Tolerancia na hrane hrebeňa v pixeloch, najmenej však v metroch. */
+const CLEARANCE_PX = 2;
+const MIN_CLEARANCE_M = 15;
+/** Hustota mriežky výšok, pri oddialení stačí hrubšia. */
+const HEIGHT_CELL_PX = 4;
+const MIN_HEIGHT_CELL_M = 50;
+/** Koľko pixelov za okrajom obrazovky sa ešte zisťuje, či je bod za terénom. */
+const HIDDEN_MARGIN_PX = 200;
+/** Po načítaní dlaždíc terénu sa chvíľu čaká na ďalšie, výšky sa potom čítajú nanovo. */
+const TERRAIN_SETTLE_MS = 400;
+
+const metersPerPixel = (zoom: number, lat: number) =>
+  (40_075_016 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** zoom);
 
 /** Ikony majú 18 px pri pohľade na celé územie a 30 px zblízka. */
 const iconSize = (zoom: number) => 18 + 12 * Math.min(Math.max((zoom - 9) / 5, 0), 1);
@@ -129,6 +148,13 @@ export class MapView {
   private pois: Poi[] = [];
   private selectedId: string | undefined;
   private drawnZoom = 0;
+  /** Body za terénom, v 2D žiadne. */
+  private hidden = new Set<Poi>();
+  private heightAt: HeightAt | undefined;
+  /** Priblíženie, pre ktoré platí mriežka výšok. */
+  private heightZoom = 0;
+  private hiddenTimer: number | undefined;
+  private terrainTimer: number | undefined;
   /** 2D: pohľad zhora bez terénu, všetko leží v nulovej výške. */
   private flat = matchMedia(FLAT_MEDIA).matches;
   private readonly limits: ZoomLimits = { min: 0, max: 20 };
@@ -155,6 +181,15 @@ export class MapView {
     this.map.on('moveend', () => this.draw());
     this.map.on('zoom', () => {
       if (Math.abs(this.map.getZoom() - this.drawnZoom) >= REDRAW_ZOOM_STEP) this.draw();
+    });
+    this.map.on('move', () => this.scheduleHidden());
+    this.map.on('sourcedata', (event) => {
+      if (event.sourceId !== 'terrain' || !event.tile) return;
+      window.clearTimeout(this.terrainTimer);
+      this.terrainTimer = window.setTimeout(() => {
+        this.heightAt = undefined;
+        this.scheduleHidden();
+      }, TERRAIN_SETTLE_MS);
     });
     this.reservePanelSpace();
     this.map.on('resize', () => this.reservePanelSpace());
@@ -189,22 +224,78 @@ export class MapView {
     this.draw();
   }
 
-  /** Zlúči body podľa toho, ako sú práve blízko seba na obrazovke. */
   private draw(): void {
+    this.updateHidden();
+    this.render();
+  }
+
+  /** Počas pohybu sa prekresľuje, len keď sa niektorý bod skryl alebo ukázal. */
+  private scheduleHidden(): void {
+    if (this.flat || this.hiddenTimer !== undefined) return;
+    this.hiddenTimer = window.setTimeout(() => {
+      this.hiddenTimer = undefined;
+      if (this.updateHidden()) this.render();
+    }, HIDDEN_INTERVAL_MS);
+  }
+
+  /** Zistí, ktoré body sú za terénom, a vráti, či sa niečo zmenilo. */
+  private updateHidden(): boolean {
+    const before = this.hidden;
+    this.hidden = new Set(this.flat ? [] : this.pois.filter(this.behindTerrain()));
+    return before.size !== this.hidden.size || [...this.hidden].some((poi) => !before.has(poi));
+  }
+
+  private behindTerrain(): (poi: Poi) => boolean {
+    const { terrain, transform } = this.map;
+    if (!terrain) return () => false;
+    const zoom = this.map.getZoom();
+    const { lat: centerLat } = this.map.getCenter();
+    if (!this.heightAt || this.heightZoom !== Math.ceil(zoom)) {
+      this.heightZoom = Math.ceil(zoom);
+      // MapLibre hľadá načítanú dlaždicu len smerom k hrubším, preto sa pýtame na jemnejšiu, než je na obrazovke.
+      const tileZoom = Math.min(this.heightZoom + 2, DEM_MAX_ZOOM + 1);
+      this.heightAt = cachedHeights(
+        (lon, lat) => terrain.getElevationForLngLatZoom(new LngLat(lon, lat), tileZoom),
+        Math.max(MIN_HEIGHT_CELL_M, HEIGHT_CELL_PX * metersPerPixel(this.heightZoom, centerLat)),
+      );
+    }
+    const { heightAt, exaggeration } = this;
+    const { lng: lon, lat } = transform.getCameraLngLat();
+    const camera = { lon, lat, height: transform.getCameraAltitude() };
+    const options = {
+      clearance: Math.max(MIN_CLEARANCE_M, CLEARANCE_PX * metersPerPixel(zoom, centerLat)),
+      maxHeight: AREA_MAX_ELEVATION * exaggeration,
+    };
+    const project = this.projection();
+    const { clientWidth: width, clientHeight: height } = this.map.getContainer();
+    const nearScreen = (at: ScreenPoint | null) => at !== null
+      && at[0] > -HIDDEN_MARGIN_PX && at[0] < width + HIDDEN_MARGIN_PX
+      && at[1] > -HIDDEN_MARGIN_PX && at[1] < height + HIDDEN_MARGIN_PX;
+    return (poi) => nearScreen(project(poi)) && isBehindTerrain(
+      { lon: poi.lon, lat: poi.lat, height: poi.ele_m * exaggeration }, camera, heightAt, options);
+  }
+
+  /** Zlúči viditeľné body podľa toho, ako sú práve blízko seba na obrazovke. */
+  private render(): void {
     const zoom = this.map.getZoom();
     this.drawnZoom = zoom;
     const size = iconSize(zoom);
     const selectedSize = size * SELECTED_SCALE;
+    // Vybraný bod sa nesmie stratiť, za terénom je len stlmený.
+    const pois = this.pois.filter((poi) => !this.hidden.has(poi) || poi.id === this.selectedId);
+    const selectedHidden = [...this.hidden].some((poi) => poi.id === this.selectedId);
     const markers = zoom >= SEPARATE_ZOOM
-      ? separateMarkers(this.pois, this.selectedId)
-      : clusterMarkers(this.pois, {
+      ? separateMarkers(pois, this.selectedId)
+      : clusterMarkers(pois, {
         project: this.projection(),
         // Rezerva je na číslo skupiny, ktoré presahuje ikonu.
         slot: { width: size + 12, height: size + 10 },
         selectedId: this.selectedId,
         selectedSize,
       });
-    this.overlay.setProps({ layers: createResultLayers(markers, size, selectedSize, this.exaggeration) });
+    this.overlay.setProps({
+      layers: createResultLayers(markers, size, selectedSize, this.exaggeration, selectedHidden),
+    });
   }
 
   /** Rovnaká projekcia, akou deck.gl kreslí ikony. */
